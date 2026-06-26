@@ -15,4 +15,4 @@ class CapitalConnector(BaseInterface):
         end_date = datetime.now()
         start_date = end_date - timedelta(days=days_back)
 
-        date_range = pd.date_range(start=start_date, end=end_date, freq='D')
+        date_range = pd.date_range(start=start_date, end=end_date, freq='1h')
