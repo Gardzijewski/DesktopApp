@@ -1,14 +1,16 @@
 import sys
-import qdarktheme
-from PySide6.QtWidgets import QApplication, QMessageBox
-from PySide6.QtUiTools import QUiLoader
+from PySide6.QtWidgets import QApplication, QMessageBox, QHeaderView
 from PySide6.QtCore import QFile
+from PySide6.QtUiTools import QUiLoader
+#import qdarktheme
 
 from settings_parser import get_settings
+from data_fetcher import CapitalConnector
+# from backtester import Backtester  # Odkomentujemy to w kolejnym kroku
 
 def main():
     app = QApplication(sys.argv)
-    qdarktheme.setup_theme("dark")
+    #qdarktheme.setup_theme("dark")
 
     ui_file = QFile("MainUi.ui")
     ui_file.open(QFile.ReadOnly)
@@ -16,16 +18,46 @@ def main():
     window = loader.load(ui_file)
     ui_file.close()
 
+    # Inicjalizujemy wtyczkę Capitala
+    capita_connector = CapitalConnector("QcnoiLTbXdNgJSzZ","Pawelski11!","piratPL620@gmail.com")
+
+    # Ustawiamy tabele w UI (żeby była gotowa)
+    window.tableWidget.setColumnCount(6)
+    window.tableWidget.setHorizontalHeaderLabels([
+        "Data wejścia", "Typ", "Cena wejścia", "Cena wyjścia", "Zysk/Strata ($)", "Status"
+    ])
+    window.tableWidget.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+
     def start_bot():
+        # 1. Zczytujemy dane z okienek PO KLIKNIĘCIU
         try:
             settings = get_settings(window)
-            
         except ValueError as e:
-            QMessageBox.critical(window, "Błąd danych wejściowych")
+            QMessageBox.critical(window, "Błąd", "Wypełnij poprawnie wszystkie pola liczbowe!")
             return
-        print("🔥 BOT WYSTARTOWAŁ! 🔥")
-        print(f"Pobrane ustawienia: {settings}")
 
+        print("\n🔥 BOT WYSTARTOWAŁ! 🔥")
+        print(f"Ustawienia: {settings['symbol']} | {settings['timeframe']} | {settings['days_back']} dni")
+        
+        # 2. Pobieramy dane używając ustawień z UI (zadziała nasz mądry Caching!)
+        df_candles = capita_connector.fetch_candles(
+            symbol=settings['symbol'], 
+            timeframe=settings['timeframe'], 
+            days_back=settings['days_back']
+        )
+        
+        if df_candles.empty:
+            QMessageBox.critical(window, "Błąd", "Nie udało się pobrać danych (Brak świeczek).")
+            return
+            
+        print("\nOto pierwsze 5 wierszy gotowych do backtestu:")
+        print(df_candles.head())
+
+        # 3. TODO: Tu odpalimy silnik Backtestera
+        # silnik = Backtester(df_candles, settings)
+        # wyniki = silnik.run()
+
+    # PODPIĘCIE PRZYCISKU
     window.btn_start.clicked.connect(start_bot)
 
     window.showMaximized()

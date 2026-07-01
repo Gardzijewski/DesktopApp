@@ -1,6 +1,12 @@
 def get_settings(window):
     try:
         settings = {
+            "provider": window.combo_provider.currentText(),
+            "timeframe": window.combo_timeframe.currentText(),
+            "symbol": window.input_symbol.text().strip().upper(),
+            "days_back": int(window.input_days_back.text()),
+
+            
             "use_body": window.chk_use_body.isChecked(),
             "allow_jump": window.chk_allow_jump.isChecked(),
             "close_eod": window.chk_close_eod.isChecked(),

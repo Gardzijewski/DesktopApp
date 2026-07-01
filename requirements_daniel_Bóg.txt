@@ -1,0 +1,4 @@
+pandas
+requests
+PySide6
+pyqtdarktheme
