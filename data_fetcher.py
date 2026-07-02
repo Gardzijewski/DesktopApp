@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timedelta
 import requests
 import os
+import math
 
 class BaseInterface(ABC):
     @abstractmethod
@@ -19,45 +20,47 @@ class CapitalConnector(BaseInterface):
 
     def fetch_candles(self,symbol:str,timeframe:str,days_back:int) -> pd.DataFrame:
         intervals = {
-            "15m": "MINUTE_15",
-            "30m": "MINUTE_30",
-            "1H": "HOUR",
-            "4H": "HOUR_4",
-            "1D": "DAY"
+            "15m": {"api":"MINUTE_15", "per_hour": 4},
+            "30m": {"api":"MINUTE_30", "per_hour": 2},
+            "1H": {"api":"HOUR", "per_hour": 1},
+            "4H": {"api":"HOUR_4", "per_hour": 0.25},
+            "1D": {"api":"DAY", "per_hour": 1/24.0}
         }
         
-        interval_timeframe = intervals.get(timeframe, "HOUR")
-        
-        one_day = 24
-        
-        if timeframe == "1H":
-            candles_countity = days_back * one_day
-        elif timeframe in ["15m","30m"]:
-            multiplier = 4 if timeframe == "15m" else 2
-            candles_countity = days_back * multiplier * one_day
-        elif timeframe == "4H":
-            candles_countity = days_back * 6
-        else :
-            candles_countity = days_back
-        
+        interval_info = intervals.get(timeframe, intervals["1H"])
+        interval_api = interval_info["api"]
+        candles_per_hour = interval_info["per_hour"]
+
+        total_required = math.ceil(days_back * 24 * candles_per_hour)
         file_name = f"dane_{symbol}_{timeframe}.csv"
+
+        df_local = pd.DataFrame()
+        candles_to_fetch = total_required
         
         if os.path.exists(file_name):
-            print(f"📂 Znalazłem plik {file_name}. Sprawdzam, czy ma wystarczająco danych...")
+            print(f"📂 Znalazłem plik {file_name}. Analizuję dane w buforze...")
             df_local = pd.read_csv(file_name, sep=';', index_col="Date", parse_dates=True)
             
-            # Sprawdzamy czy mamy wystarczająco wierszy
-            if len(df_local) >= candles_countity:
-                print(f"✅ Plik ma {len(df_local)} świec. Potrzebujesz {candles_countity}. Odcinam odpowiedni kawałek i zwracam z dysku!")
-                # Zwracamy tylko X najnowszych (ostatnich) świeczek używając funkcji .tail()
-                return df_local.tail(candles_countity)
-            else:
-                print(f"⚠️ W pliku jest tylko {len(df_local)} świec, a chcesz {candles_countity}. Pobieram nowe dane z API...")
-        else:
-            print(f"🌐 Brak pliku {file_name}. Łączę się z Capital.com...")
+            if not df_local.empty:
+                last_date = df_local.index[-1]
+                now = pd.Timestamp.now(tz=last_date.tzinfo)
+                hours_diff = (now-last_date).total_seconds() / 3600.0
+                missing_candles = int(hours_diff * candles_per_hour) + 10
 
-        
-        
+                if missing_candles <= 10 and len(df_local) >= total_required:
+                    print(f"✅ Dane są aktualne. Zwracam dane z bufora.")
+                    return df_local.tail(total_required)
+                
+                if len(df_local) < total_required:
+                    print(f"⚠️ Brakuje świeczek w buforze. Pobieram brakujące dane z API.")
+                    candles_to_fetch = total_required
+
+                else:
+                    print(f"⚠️ Brakuje świeczek w buforze. Pobieram brakujące dane z API.")
+                    candles_to_fetch = missing_candles
+        else:
+            print(f"brakuje siwec")
+
         login_url = self.base_url + "/api/v1/session"
         login_headers = {"X-CAP-API-KEY": self.api_key}
         login_data = {"identifier": self.email, "password": self.password}
@@ -71,9 +74,6 @@ class CapitalConnector(BaseInterface):
         cst = login_response.headers.get('CST')
         x_sec = login_response.headers.get('X-SECURITY-TOKEN')
         
-        
-
-
         prices_url = f"{self.base_url}/api/v1/prices/{symbol}"
         prices_headers = {
             "CST" : cst,
@@ -83,11 +83,11 @@ class CapitalConnector(BaseInterface):
         all_candles = []
         point_in_time = None
         
-        while len(all_candles) < candles_countity:
-            candles_left= candles_countity - len(all_candles)
+        while len(all_candles) < candles_to_fetch:
+            candles_left = candles_to_fetch - len(all_candles)
             rn = min(candles_left, 1000)
             params = {
-                "resolution": interval_timeframe,
+                "resolution": interval_api,
                 "max": rn
             }
             
@@ -113,7 +113,7 @@ class CapitalConnector(BaseInterface):
             
             
         if not all_candles:
-                return pd.DataFrame()
+                return df_local.tail(total_required) if not df_local.empty else pd.DataFrame()
 
         processed_data = []
         for c in all_candles:
@@ -126,10 +126,17 @@ class CapitalConnector(BaseInterface):
                     "Volume": c.get("lastTradedVolume", 0)
                 })
                     
-        df = pd.DataFrame(processed_data)
-        df.set_index("Date", inplace=True)
-        df.sort_index(inplace=True) 
-        df.to_csv(file_name, sep=";")
-        print(f"💾 Zapisano świeczki na dysku jako {file_name}")
-        
-        return df         
+        new_df = pd.DataFrame(processed_data)
+        new_df.set_index("Date", inplace=True)
+
+        if not df_local.empty: 
+            df_final = pd.concat([df_local,new_df])       
+        else:
+            df_final = new_df
+
+        df_final = df_final[~df_final.index.duplicated(keep='last')]
+        df_final.sort_index(inplace=True)
+        df_final.to_csv(file_name, sep=';')
+        print(f"✅ Dane zostały zapisane do pliku {file_name}.")
+
+        return df_final.tail(total_required)

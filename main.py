@@ -1,4 +1,5 @@
 import sys
+import os
 from PySide6.QtWidgets import QApplication, QMessageBox, QHeaderView
 from PySide6.QtCore import QFile
 from PySide6.QtUiTools import QUiLoader
@@ -12,8 +13,17 @@ def main():
     app = QApplication(sys.argv)
     #qdarktheme.setup_theme("dark")
 
-    ui_file = QFile("MainUi.ui")
-    ui_file.open(QFile.ReadOnly)
+    # Wymuszamy ścieżkę absolutną do folderu, w którym leży main.py
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    ui_file_path = os.path.join(script_dir, "MainUi.ui")
+
+    ui_file = QFile(ui_file_path)
+    
+    # Zabezpieczenie na przyszłość, żeby od razu wiedzieć o co chodzi
+    if not ui_file.open(QFile.ReadOnly):
+        print(f"❌ BŁĄD KRYTYCZNY: Nie znaleziono pliku UI pod ścieżką: {ui_file_path}")
+        sys.exit(-1)
+        
     loader = QUiLoader()
     window = loader.load(ui_file)
     ui_file.close()
