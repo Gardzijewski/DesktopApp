@@ -40,7 +40,7 @@ class CapitalConnector(BaseInterface):
         if os.path.exists(file_name):
             print(f"📂 Znalazłem plik {file_name}. Analizuję dane w buforze...")
             df_local = pd.read_csv(file_name, sep=';', index_col="Date", parse_dates=True)
-            
+            df_local.sort_index(inplace=True)
             if not df_local.empty:
                 last_date = df_local.index[-1]
                 now = pd.Timestamp.now(tz=last_date.tzinfo)
@@ -136,7 +136,12 @@ class CapitalConnector(BaseInterface):
 
         df_final = df_final[~df_final.index.duplicated(keep='last')]
         df_final.sort_index(inplace=True)
-        df_final.to_csv(file_name, sep=';')
-        print(f"✅ Dane zostały zapisane do pliku {file_name}.")
-
+        try:
+            df_final.sort_index(ascending=False).to_csv(file_name, sep=";")
+            print(f"💾 Zapisano historię na dysku: {file_name} (Od najnowszych do najstarszych)")
+        except PermissionError:
+            print(f"🚨 OSTRZEŻENIE: Plik {file_name} jest otwarty w innym programie (np. Excel)!")
+        except Exception as e:
+            print(f"🚨 OSTRZEŻENIE: Nieoczekiwany błąd zapisu: {e}")
+        
         return df_final.tail(total_required)
