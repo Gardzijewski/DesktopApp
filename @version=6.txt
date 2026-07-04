@@ -1,0 +1,504 @@
+//@version=6
+strategy('Przyrzad-strategia-historia-v14/05/2026', process_orders_on_close = true,max_boxes_count=500, pyramiding = 2, overlay = true, margin_long = 100, margin_short = 100, default_qty_type = strategy.fixed, default_qty_value = 1, initial_capital = 100000000, calc_on_every_tick = true, calc_on_order_fills = true,  use_bar_magnifier = true)
+
+// Nowa opcja wyboru liczby świec do kanału
+channelCandlesCount = input.string('1 świeca', title='Liczba świec do kanału', options=['1 świeca', '2 świece', '3 świece', '4 świece'])
+useCandleBody = input.bool(false, 'Użyj korpusu świecy do kanału (zamiast knotów)')
+channelStartHour = input.int(8, 'O której godzinie strategia zaczyna działać', minval = 0, maxval = 23)
+channelStartMinute = input.int(0, 'Dokładna minuta startu kanału', minval = 0, maxval = 59)
+channelDuration = input.int(240, 'Jak długo kanał będzie aktywny w minutach, np. 240 to 4 godziny', minval = 1)
+fixedCash = input.float(10000.0, 'Za ile pieniędzy chcesz wejść (np. 100 USD/EUR/PLN)', minval = 0.0)
+spreadPts = input.float(1.2, 'Średni Spread (punkty)', minval = 0.0, step=0.1)
+
+entryHeight = input.float(5, 'O ile procent ceny poza kanałem otworzyć pierwszą transakcję, np. 5% ')
+entrySecondHeight = input.float(40, 'O ile procent niżej/górę od krawędzi kanału otworzyć drugą transakcję, np. 40%', minval = 0.0)
+secondProfitMultiplier = input.float(50, 'Jaką część pierwszej stawki użyć na drugą transakcję, 0 wyłącza – od 0 w górę', minval = 0.0)
+tpHeight = input.float(100, 'O ile procent powyżej/poniżej kanału ustawić cel zysku, np. 100 = 100% ')
+slHeight = input.float(0, 'O ile procent poniżej/powyżej kanału ustawić limit straty, 0 = 0%')
+openEvenAfterGap = input.bool(true, 'Czy pozwalać na kupno/sprzedaż, jak cena skoczy poza kanał')
+minCandleHeight = input.float(0.0, 'Jak niska świeca może być maksymalnie', minval = 0.0)
+maxCandleHeight = input.float(2000.0, 'Jak wysoka świeca może być maksymalnie', minval = 0.0)
+endOfDay = input.bool(true, 'Czy zamyka się na końcu dnia')
+endOfDayHour = input.int(23, 'Godzina zamknięcia dnia, trzeba podać godzinę ostatniej świeczki, zakres od 0 do 23', minval = 0, maxval = 23)
+
+useDaysLimit = input.bool(false, "Czy ograniczamy okres?", group = "Okres Backtestu")
+backtestDays = input.int(90, "Ile dni wstecz sprawdzać?", minval = 1, group = "Okres Backtestu")
+
+// === NOWE INPUTY DLA PIĄTKU ===
+endOfFriday = input.bool(true, 'Zamykaj pozycje w piątek o podanej godzinie', group = 'Zamykanie sesji')
+endOfDayHourFriday = input.int(23, 'Godzina zamknięcia w piątek', minval = 0, maxval = 23, group = 'Zamykanie sesji')
+
+// Mnożniki strat
+lossMultiplier1 = input.float(2.0, 'Mnożnik po 1 stracie', minval = 0.1, group = 'Mnożniki strat')
+lossMultiplier2 = input.float(2.0, 'Mnożnik po 2 stratach', minval = 0.1, group = 'Mnożniki strat')
+lossMultiplier3 = input.float(2.0, 'Mnożnik po 3 stratach', minval = 0.1, group = 'Mnożniki strat')
+lossMultiplier4 = input.float(2.0, 'Mnożnik po 4 stratach', minval = 0.1, group = 'Mnożniki strat')
+lossMultiplier5 = input.float(2.0, 'Mnożnik po 5 stratach', minval = 0.1, group = 'Mnożniki strat')
+lossMultiplier6 = input.float(2.0, 'Mnożnik po 6 stratach', minval = 0.1, group = 'Mnożniki strat')
+
+entryHeight := entryHeight / 100
+entrySecondHeight := entrySecondHeight / 100
+secondProfitMultiplier := secondProfitMultiplier / 100
+tpHeight := tpHeight / 100
+slHeight := slHeight / 100
+
+var float channelTop = na
+var float channelBottom = na
+var bool inChannel = false
+var int channelStartTime = na
+var int lossStreak = 0
+var bool alreadyOpenedThisChannel = false
+var float mainBuyTP = na
+var float mainBuySL = na
+var float mainSellTP = na
+var float mainSellSL = na
+var int mainWins = 0
+var int mainLosses = 0
+var int secondWins = 0
+var int secondLosses = 0
+var int eodWins = 0
+var int eodLosses = 0
+var box channelBox = na
+var int whiteCandleCounter = 0
+
+var bool secondBuyOpenedEverThisChannel = false
+var bool secondSellOpenedEverThisChannel = false
+var bool secondBuyPending = false
+var bool secondSellPending = false
+var bool endOfDayClosed = false
+var array<int> lossStreaks = array.new<int>(0)
+
+var float totalEntryCost = 0.0
+var float totalSpreadCost = 0.0
+
+varip int SussyCandleCounter = 0 
+varip int lastCountedSussyBar = -1
+
+varip bool tradeWasShredded = false
+
+varip int pinkCandleCounter = 0
+varip int lastCountedPinkBar = -1
+
+// === FUNKCJA CZASU KANAŁU ===
+isInChannelTime(t) =>
+    current_hour = hour(t)
+    current_minute = minute(t)
+    t_year = year(t)
+    t_month = month(t)
+    t_day = dayofmonth(t)
+    startTime = timestamp(t_year, t_month, t_day, channelStartHour, channelStartMinute, 0)
+    if current_hour < channelStartHour
+        startTime := startTime - 86400000
+        startTime
+    endTime = startTime + channelDuration * 60000
+    t >= startTime and t < endTime
+
+// === TWORZENIE KANAŁU ===
+nextBarTime = time + timeframe.in_seconds() * 1000
+
+if ta.change(time) != 0
+    if not isInChannelTime(time) and isInChannelTime(nextBarTime)
+        if channelCandlesCount == '4 świece'
+            if useCandleBody
+                channelTop := math.max(math.max(open, close), math.max(open[1], close[1]), math.max(open[2], close[2]), math.max(open[3], close[3]))
+                channelBottom := math.min(math.min(open, close), math.min(open[1], close[1]), math.min(open[2], close[2]), math.min(open[3], close[3]))
+            else
+                channelTop := math.max(high, high[1], high[2], high[3])
+                channelBottom := math.min(low, low[1], low[2], low[3])
+
+        else if channelCandlesCount == '3 świece'
+            if useCandleBody
+                channelTop := math.max(math.max(open, close), math.max(open[1], close[1]), math.max(open[2], close[2]))
+                channelBottom := math.min(math.min(open, close), math.min(open[1], close[1]), math.min(open[2], close[2]))
+            else
+                channelTop := math.max(high, high[1], high[2])
+                channelBottom := math.min(low, low[1], low[2])
+
+        else if channelCandlesCount == '2 świece'
+            if useCandleBody
+                channelTop := math.max(math.max(open, close), math.max(open[1], close[1]))
+                channelBottom := math.min(math.min(open, close), math.min(open[1], close[1]))
+            else
+                channelTop := math.max(high, high[1])
+                channelBottom := math.min(low, low[1])
+
+        else // Domyślnie '1 świeca'
+            if useCandleBody
+                channelTop := math.max(open, close)
+                channelBottom := math.min(open, close)
+            else
+                channelTop := high
+                channelBottom := low
+
+        channelStartTime := nextBarTime
+        inChannel := true
+        alreadyOpenedThisChannel := false
+        secondBuyOpenedEverThisChannel := false
+        secondSellOpenedEverThisChannel := false
+        secondBuyPending := false
+        secondSellPending := false
+        channelBars = math.round(channelDuration * 60 / timeframe.in_seconds())
+        channelBox := box.new(left = bar_index + 1, top = channelTop, right = bar_index + channelBars + 1, bottom = channelBottom, bgcolor = color.new(color.red, 70), border_color = color.red, border_width = 2)
+        
+    else if not na(channelStartTime) and time >= channelStartTime and time < channelStartTime + channelDuration * 60000
+        channelTop := channelTop[1]
+        channelBottom := channelBottom[1]
+        inChannel := true
+    else
+        channelTop := na
+        channelBottom := na
+        inChannel := false
+        alreadyOpenedThisChannel := false
+        secondBuyOpenedEverThisChannel := false
+        secondSellOpenedEverThisChannel := false
+        secondBuyPending := false
+        secondSellPending := false
+        strategy.cancel('Główne Kupno Stop')
+        strategy.cancel('Główne Sprzedaż Stop')
+        strategy.cancel('Drugie Kupno Limit')
+        strategy.cancel('Druga Sprzedaż Limit')
+        channelBox := na
+
+channelHeight = nz(channelTop - channelBottom, 0)
+
+// === ZAMKNIĘCIE SESJI / DNIA ===
+current_hour = hour(time)
+isFriday = dayofweek == dayofweek.friday
+bool forcedCloseTriggered = false
+
+bool timeToClose = false
+if isFriday and endOfFriday
+    if current_hour == endOfDayHourFriday
+        timeToClose := true
+else if endOfDay
+    if current_hour == endOfDayHour
+        timeToClose := true
+
+if timeToClose and not endOfDayClosed
+    if strategy.position_size != 0
+        forcedCloseTriggered := true
+    strategy.close_all(comment = 'Zamknięcie pozycji - koniec dnia(biała świeca)')
+    endOfDayClosed := true
+
+bool isNewChannelStart = isInChannelTime(time) and not isInChannelTime(time[1])
+
+if isNewChannelStart
+    endOfDayClosed := false 
+    
+    if strategy.position_size != 0 and strategy.opentrades > 0
+        if strategy.opentrades.entry_bar_index(0) < bar_index
+            forcedCloseTriggered := true
+            strategy.close_all(comment = 'Zamknięcie pozycji - nowy kanał')
+            endOfDayClosed := true
+
+if strategy.position_size == 0
+    strategy.cancel('Drugie Kupno Limit')
+    strategy.cancel('Druga Sprzedaż Limit')
+
+// === MODYFIKACJA: DEFINICJA ŻÓŁTEJ ŚWIECY (SHREDDER BAR) ===
+float effectiveBuyTrigger = channelTop + channelHeight * entryHeight
+float effectiveSellTrigger = channelBottom - channelHeight * entryHeight
+
+bool hitBothEntryLevels = inChannel and high >= effectiveBuyTrigger and low <= effectiveSellTrigger
+bool positionOpenedNow = strategy.opentrades > 0 and strategy.opentrades.entry_bar_index(strategy.opentrades - 1) == bar_index
+bool positionOpenedAndClosedNow = strategy.closedtrades > 0 and strategy.closedtrades.entry_bar_index(strategy.closedtrades - 1) == bar_index
+
+isShredderBar = hitBothEntryLevels and (positionOpenedNow or positionOpenedAndClosedNow)
+
+if isShredderBar
+    tradeWasShredded := true
+
+if isShredderBar and lastCountedSussyBar != bar_index
+    SussyCandleCounter +=1
+    lastCountedSussyBar := bar_index
+
+var float customNetProfit = 0.0 
+bool currentBarIsWhite = forcedCloseTriggered
+
+if strategy.closedtrades > strategy.closedtrades[1]
+    for i = strategy.closedtrades[1] to strategy.closedtrades - 1
+        lastProfit = strategy.closedtrades.profit(i)
+        lastComment = strategy.closedtrades.entry_comment(i)
+        lastExitComment = strategy.closedtrades.exit_comment(i)
+        lastEntryTime = strategy.closedtrades.entry_time(i)
+        lastQty = math.abs(strategy.closedtrades.size(i))
+        int exitBarIdx = strategy.closedtrades.exit_bar_index(i)
+        
+        bool isForcedClose = str.contains(lastExitComment, 'koniec sesji') or str.contains(lastExitComment, 'koniec dnia') or str.contains(lastExitComment, 'nowy kanał')
+
+        if isForcedClose and exitBarIdx == bar_index
+            currentBarIsWhite := true
+
+        if lastEntryTime >= channelStartTime and lastEntryTime < channelStartTime + channelDuration * 60000
+            if lastComment == 'Drugie Kupno'
+                secondBuyOpenedEverThisChannel := true
+            else if lastComment == 'Druga Sprzedaż'
+                secondSellOpenedEverThisChannel := true
+
+        
+
+        float realEntryPrice = strategy.closedtrades.entry_price(i)
+        totalEntryCost += realEntryPrice * lastQty * syminfo.pointvalue
+        totalSpreadCost += spreadPts * lastQty * syminfo.pointvalue    
+
+
+        bool isFakeWin = (lastProfit > 0) and tradeWasShredded
+        float actualProfitToLog = lastProfit
+
+        if isFakeWin
+            float estimatedLossDist = channelHeight * (1.0 + entryHeight + slHeight)
+            actualProfitToLog := -1 * (estimatedLossDist * syminfo.pointvalue * lastQty)
+
+
+        if isForcedClose
+            whiteCandleCounter += 1
+            if actualProfitToLog > 0 and not tradeWasShredded
+                eodWins += 1
+                customNetProfit += actualProfitToLog 
+            else
+                eodLosses += 1
+                if actualProfitToLog < 0
+                    customNetProfit += actualProfitToLog 
+        else
+            if actualProfitToLog > 0 and not tradeWasShredded
+                customNetProfit += actualProfitToLog 
+                if lossStreak > 0
+                    array.push(lossStreaks, lossStreak)
+                lossStreak := 0
+
+                if str.contains(lastComment, 'Główne')
+                    mainWins += 1
+                else if str.contains(lastComment, 'Drugie')
+                    secondWins += 1
+            else
+                lossStreak := lossStreak + 1
+                if actualProfitToLog < 0
+                    customNetProfit += actualProfitToLog 
+
+                if str.contains(lastComment, 'Główne')
+                    mainLosses += 1
+                else if str.contains(lastComment, 'Drugie')
+                    secondLosses += 1
+            
+    if strategy.position_size == 0
+        tradeWasShredded := false
+
+// === WYKRYWANIE RÓŻOWEJ ŚWIECY ===
+bool openedMainThisBar = false
+bool openedSecondThisBar = false
+
+if strategy.opentrades > 0
+    for i = 0 to strategy.opentrades - 1
+        if strategy.opentrades.entry_bar_index(i) == bar_index
+            tradeComment = strategy.opentrades.entry_comment(i)
+            if str.contains(tradeComment, 'Główne')
+                openedMainThisBar := true
+            if str.contains(tradeComment, 'Drugie') or str.contains(tradeComment, 'Druga')
+                openedSecondThisBar := true
+
+if strategy.closedtrades > 0
+    int startIdx = math.max(0, strategy.closedtrades - 5)
+    for i = startIdx to strategy.closedtrades - 1
+        if strategy.closedtrades.entry_bar_index(i) == bar_index
+            tradeComment = strategy.closedtrades.entry_comment(i)
+            if str.contains(tradeComment, 'Główne')
+                openedMainThisBar := true
+            if str.contains(tradeComment, 'Drugie') or str.contains(tradeComment, 'Druga')
+                openedSecondThisBar := true
+
+bool isPinkBar = openedMainThisBar and openedSecondThisBar
+
+if isPinkBar and lastCountedPinkBar != bar_index
+    pinkCandleCounter += 1
+    lastCountedPinkBar := bar_index
+
+// === HIERARCHIA KOLOROWANIA ŚWIEC ===
+color finalBarColor = na
+if currentBarIsWhite
+    finalBarColor := color.white 
+else if isPinkBar
+    finalBarColor := color.rgb(0, 0, 0) 
+else if isShredderBar
+    finalBarColor := color.new(color.yellow, 0) 
+
+barcolor(finalBarColor)
+
+multiplier = 1.0
+if lossStreak == 1
+    multiplier := lossMultiplier1
+else if lossStreak == 2 
+    multiplier := lossMultiplier2
+else if lossStreak == 3
+    multiplier := lossMultiplier3
+else if lossStreak == 4
+    multiplier := lossMultiplier4
+else if lossStreak == 5
+    multiplier := lossMultiplier5
+else if lossStreak == 6
+    multiplier := lossMultiplier6
+else if lossStreak > 6
+    multiplier := lossMultiplier1
+
+lotSize = fixedCash * multiplier
+
+limitTime = timenow - (backtestDays * 86400000)
+inTimeRange = not useDaysLimit or time >= limitTime
+
+// === GŁÓWNE ZAMÓWIENIA Z FLAGAMI ===
+// Sprawdzamy, czy kanał jest aktywny i czy w TYM konkretnym kanale nic jeszcze nie otworzyliśmy
+if not na(channelTop) and inChannel and not alreadyOpenedThisChannel and inTimeRange
+    // Sprawdzamy dodatkowe warunki wysokości kanału
+    if channelHeight >= minCandleHeight and channelHeight <= maxCandleHeight
+        
+        buyEntry = channelTop + channelHeight * entryHeight
+        sellEntry = channelBottom - channelHeight * entryHeight
+        mainBuyTP := channelTop + channelHeight * tpHeight
+        mainBuySL := channelBottom - channelHeight * slHeight
+        mainSellTP := channelBottom - channelHeight * tpHeight
+        mainSellSL := channelTop + channelHeight * slHeight
+
+        distToBuyTP = channelHeight * tpHeight
+        distToSellTP = channelHeight * tpHeight
+
+        buyQty = distToBuyTP != 0 ? lotSize / (distToBuyTP * syminfo.pointvalue) : syminfo.mintick
+        sellQty = distToSellTP != 0 ? lotSize / (distToSellTP * syminfo.pointvalue) : syminfo.mintick
+        buyQty := math.max(buyQty, syminfo.mintick)
+        sellQty := math.max(sellQty, syminfo.mintick)
+
+        // WYSYŁANIE ZLECEŃ
+        strategy.order('Główne Kupno Stop', strategy.long, stop = buyEntry, qty = buyQty, oca_name = 'Główne', comment = 'Główne Kupno')
+        strategy.order('Główne Sprzedaż Stop', strategy.short, stop = sellEntry, qty = sellQty, oca_name = 'Główne', comment = 'Główne Sprzedaż')
+
+        // Blokada: od teraz w tym kanale nie wystawimy już więcej GŁÓWNYCH zleceń, nawet jeśli te zostaną zamknięte
+        alreadyOpenedThisChannel := true
+
+        // Obsługa luki (Gap)
+        if openEvenAfterGap
+            if close > buyEntry and close - buyEntry > math.abs(sellEntry - close)
+                strategy.entry('Główne Kupno Luka', strategy.long, qty = buyQty, comment = 'Główne Kupno Luka')
+                strategy.cancel('Główne Sprzedaż Stop')
+            
+            if close < sellEntry and math.abs(close - buyEntry) < math.abs(sellEntry - close)
+                strategy.entry('Główne Sprzedaż Luka', strategy.short, qty = sellQty, comment = 'Główne Sprzedaż Luka')
+                strategy.cancel('Główne Kupno Stop')
+         
+
+// === KASOWANIE PRZECIWNYCH ZAMÓWIEŃ ===
+if strategy.position_size > 0
+    strategy.cancel('Główne Sprzedaż Stop')
+    strategy.cancel('Druga Sprzedaż Limit')
+if strategy.position_size < 0
+    strategy.cancel('Główne Kupno Stop')
+    strategy.cancel('Drugie Kupno Limit')
+
+// === DRUGA POZYCJA ===
+if not na(channelTop) and channelHeight >= minCandleHeight and channelHeight <= maxCandleHeight and strategy.opentrades == 1 and inChannel and not (isInChannelTime(time) and not isInChannelTime(time[1]))
+    float secondBuyEntry = channelTop - channelHeight * entrySecondHeight 
+    float secondSellEntry = channelBottom + channelHeight * entrySecondHeight 
+    if secondProfitMultiplier > 0 and strategy.position_size > 0 and not secondBuyOpenedEverThisChannel  and close > secondBuyEntry
+        distToSecondBuyTP = mainBuyTP - secondBuyEntry
+        secondBuyQty = distToSecondBuyTP != 0 ? lotSize * secondProfitMultiplier / (distToSecondBuyTP * syminfo.pointvalue) : syminfo.mintick
+        secondBuyQty := math.max(secondBuyQty, syminfo.mintick)
+        strategy.order('Drugie Kupno Limit', strategy.long, limit = secondBuyEntry, qty = secondBuyQty, comment = 'Drugie Kupno')
+        secondBuyPending := true
+        secondBuyOpenedEverThisChannel := true
+
+    if secondProfitMultiplier > 0 and strategy.position_size < 0 and not secondSellOpenedEverThisChannel and close < secondSellEntry
+        distToSecondSellTP = secondSellEntry - mainSellTP
+        secondSellQty = distToSecondSellTP != 0 ? lotSize * secondProfitMultiplier / (distToSecondSellTP * syminfo.pointvalue) : syminfo.mintick
+        secondSellQty := math.max(secondSellQty, syminfo.mintick)
+        strategy.order('Druga Sprzedaż Limit', strategy.short, limit = secondSellEntry, qty = secondSellQty, comment = 'Druga Sprzedaż')
+        secondSellPending := true
+        secondSellOpenedEverThisChannel := true
+
+// === TP/SL EXIT ===
+if strategy.position_size > 0 and not na(mainBuyTP) and not na(mainBuySL)
+    strategy.exit('Zamknij Kupno', from_entry = 'Główne Kupno Stop', limit = mainBuyTP, stop = mainBuySL)
+    strategy.exit('Zamknij Kupno', from_entry = 'Główne Kupno Luka', limit = mainBuyTP, stop = mainBuySL)
+    strategy.exit('Zamknij Kupno', from_entry = 'Drugie Kupno Limit', limit = mainBuyTP, stop = mainBuySL)
+    
+if strategy.position_size < 0 and not na(mainSellTP) and not na(mainSellSL)
+    strategy.exit('Zamknij Sprzedaż', from_entry = 'Główne Sprzedaż Stop', limit = mainSellTP, stop = mainSellSL)
+    strategy.exit('Zamknij Sprzedaż', from_entry = 'Główne Sprzedaż Luka', limit = mainSellTP, stop = mainSellSL)
+    strategy.exit('Zamknij Sprzedaż', from_entry = 'Druga Sprzedaż Limit', limit = mainSellTP, stop = mainSellSL)
+
+// === KOLOROWANIE WEEKENDÓW ===
+weekendColor = color.new(color.gray, 90)
+isWeekend = dayofweek == dayofweek.saturday or dayofweek == dayofweek.sunday
+bgcolor(isWeekend ? weekendColor : na, title='Weekend Background')
+
+// === PEŁNA TABELA WYNIKÓW ===
+var table stats = na 
+
+conversionTicker = syminfo.currency == "PLN" ? syminfo.tickerid : "FX_IDC:" + syminfo.currency + "PLN"
+fetchedRate = request.security(conversionTicker, timeframe.period, close, ignore_invalid_symbol = true)
+
+if barstate.islast
+    float currentPlnRate = syminfo.currency == "PLN" ? 1.0 : (nz(fetchedRate) > 0 ? fetchedRate : 1.0)
+    
+    if lossStreak > 0
+        array.push(lossStreaks, lossStreak)
+
+    int maxStreak = array.size(lossStreaks) > 0 ? array.max(lossStreaks) : 0
+    array<int> streakCounts = array.new<int>(maxStreak + 1, 0)
+    if array.size(lossStreaks) > 0
+        for i = 0 to array.size(lossStreaks) - 1 by 1
+            int streak = array.get(lossStreaks, i)
+            array.set(streakCounts, streak, array.get(streakCounts, streak) + 1)
+
+    float totalProfitGrossPLN = customNetProfit * currentPlnRate
+    float totalSpreadCostPLN  = totalSpreadCost * currentPlnRate
+    float totalEntryCostPLN   = totalEntryCost * currentPlnRate
+    float netProfitPLN        = totalProfitGrossPLN - totalSpreadCostPLN
+    float profitPct           = totalEntryCostPLN > 0 ? (netProfitPLN / totalEntryCostPLN) * 100 : 0
+
+    int totalRows = 18 + maxStreak 
+    if not na(stats)
+        table.delete(stats)
+        
+    stats := table.new(position.top_right, 2, totalRows, border_width = 1, frame_color = color.gray, bgcolor = color.black)
+
+    table.cell(stats, 0, 0, 'Główne Wygrane', text_color = color.green)
+    table.cell(stats, 1, 0, str.tostring(mainWins), text_color = color.green)
+    table.cell(stats, 0, 1, 'Główne Straty', text_color = color.red)
+    table.cell(stats, 1, 1, str.tostring(mainLosses), text_color = color.red)
+    
+    table.cell(stats, 0, 2, 'Drugie Wygrane', text_color = color.green)
+    table.cell(stats, 1, 2, str.tostring(secondWins), text_color = color.green)
+    table.cell(stats, 0, 3, 'Drugie Straty', text_color = color.red)
+    table.cell(stats, 1, 3, str.tostring(secondLosses), text_color = color.red)
+
+    table.cell(stats, 0, 4, 'Wygrane (EOD)', text_color = color.green)
+    table.cell(stats, 1, 4, str.tostring(eodWins), text_color = color.green)
+    table.cell(stats, 0, 5, 'Straty (EOD)', text_color = color.red)
+    table.cell(stats, 1, 5, str.tostring(eodLosses), text_color = color.red)
+    
+    table.cell(stats, 0, 6, 'Procent Wygranych', text_color = color.white)
+    float totalWins = mainWins + secondWins
+    float totalTrades = totalWins + mainLosses + secondLosses
+    table.cell(stats, 1, 6, str.tostring(totalWins / math.max(1, totalTrades) * 100, '#.##') + '%', text_color = color.white)
+    
+    table.cell(stats, 0, 7, 'Koszt Spreadu (PLN)', text_color = color.rgb(255, 128, 0))
+    table.cell(stats, 1, 7, str.tostring(totalSpreadCostPLN, '#,###.##'), text_color = color.rgb(255, 128, 0))
+
+    table.cell(stats, 0, 8, 'Zysk Netto %', text_color = profitPct >= 0 ? color.green : color.red)
+    table.cell(stats, 1, 8, str.tostring(profitPct, '#.####') + '%', text_color = profitPct >= 0 ? color.green : color.red)
+    
+    table.cell(stats, 0, 9, 'Podejrzane świeczki', text_color = color.yellow)
+    table.cell(stats, 1, 9, str.tostring(SussyCandleCounter), text_color = color.yellow)
+
+    // table.cell(stats, 0, 10, 'Czarne swiece', text_color = color.rgb(0, 0, 0))
+    // table.cell(stats, 1, 10, str.tostring(pinkCandleCounter), text_color = color.rgb(0, 0, 0))
+
+    table.cell(stats, 0, 11, 'Białe świece (Suma EOD)', text_color = color.white)
+    table.cell(stats, 1, 11, str.tostring(whiteCandleCounter), text_color = color.white)
+
+    table.cell(stats, 0, 12, 'Aktualna Seria Strat', text_color = color.orange)
+    table.cell(stats, 1, 12, str.tostring(lossStreak), text_color = color.orange)
+    
+    if maxStreak > 0
+        for s = 1 to maxStreak
+            int row = 12 + s
+            int count = array.get(streakCounts, s)
+            table.cell(stats, 0, row, 'Serie po ' + str.tostring(s) + ' straty', text_color = color.orange)
+            table.cell(stats, 1, row, str.tostring(count), text_color = color.orange)
