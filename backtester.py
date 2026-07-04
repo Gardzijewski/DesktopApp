@@ -87,11 +87,11 @@ class Backtester:
             if pd.notna(channel_bottom) and pd.notna(channel_top):
                 channel_height = channel_top - channel_bottom
             
-            buyEntry = channel_top + channel_height * self.entry_height
-            sellEntry = channel_bottom - channel_height * self.entry_height
-            
-            mainBuyTP = channel_top + channel_height * self.tp
-            mainBuySL = channel_bottom - channel_height * self.sl
-            
-            mainSellTP = channel_bottom - channel_height * self.tp
-            mainSellSL = channel_top + channel_height * self.sl
+                buyEntry = channel_top + channel_height * self.entry_height
+                sellEntry = channel_bottom - channel_height * self.entry_height
+                
+                mainBuyTP = channel_top + channel_height * self.tp
+                mainBuySL = channel_bottom - channel_height * self.sl
+                
+                mainSellTP = channel_bottom - channel_height * self.tp
+                mainSellSL = channel_top + channel_height * self.sl
