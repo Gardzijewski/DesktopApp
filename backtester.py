@@ -1,6 +1,8 @@
+import pandas as pd
 class Backtester:
     def __init__(self, df_candles, settings:dict):
         self.df = df_candles.copy() #zbior naszych swieczek         
+        self.settings = settings.copy()
 
         self.start_hour = int(settings['start_hour']) #godzina poczatku kanalu
         self.start_minute = int(settings['start_minute']) #minuta poczatku kanalu
@@ -14,8 +16,8 @@ class Backtester:
         self.spread = float(settings['spread']) #spread
 
         self.entry_height = float(settings['first_trade_percent']) / 100.0 #wysokość wejścia
-        self.tp = float(settings['take_profit']) #take profit
-        self.sl = float(settings['stop_loss']) #stop loss
+        self.tp = float(settings['take_profit'])/100 #take profit
+        self.sl = float(settings['stop_loss'])/100 #stop loss
 
         self.second_trade_procent = float(settings['second_trade_percent']) / 100.0 #procent drugiego wejścia
         self.second_trade_stake = float(settings['second_trade_stake']) #kwota drugiego wejścia
@@ -38,23 +40,40 @@ class Backtester:
         self.already_opened_this_channel = False
 
     def backtest(self):
+    
+        #tworzenie kanalu
         self.df['Channel_Top'] = None
         self.df['Channel_Bottom'] = None
 
         is_filtered = (self.df.index.hour == self.start_hour) & (self.df.index.minute == self.start_minute)
         
-        if self.use_body and float(self.df["Open"]) > float(self.df["Close"]):
-            channel_top = self.df["Open"].rolling(window=self.candle_count).max().shift(1)
-            channel_bottom = self.df["Close"].rolling(window=self.candle_count).min().shift(1)
-        elif self.use_body and float(self.df["Open"]) < float(self.df["Close"]):
-            channel_top = self.df["Close"].rolling(window=self.candle_count).max().shift(1)
-            channel_bottom = self.df["Open"].rolling(window=self.candle_count).min().shift(1)
+        if self.use_body:
+            choosing_top = self.df[["Open","Close"]].max(axis=1)
+            channel_top = choosing_top.rolling(window=self.candle_count).max().shift(1)
+            
+            choosing_bot = self.df[["Open","Close"]].min(axis=1)
+            channel_bottom = choosing_bot.rolling(window=self.candle_count).min().shift(1)
         else:
             channel_top = self.df["High"].rolling(window=self.candle_count).max().shift(1)
             channel_bottom = self.df["Low"].rolling(window=self.candle_count).min().shift(1)
+            
         self.df.loc[is_filtered, 'Channel_Top'] = channel_top
         self.df.loc[is_filtered, 'Channel_Bottom'] = channel_bottom
     
+        #wyznaczanie calego kanalu
+        if self.settings["timeframe"] == "15m":
+            time_limit = self.channel_duration//15
+        elif self.settings["timeframe"] == "30m":
+            time_limit = self.channel_duration//30
+        elif self.settings["timeframe"] == "1H":
+            time_limit = self.channel_duration//60
+        elif self.settings["timeframe"] == "4H":
+            time_limit = self.channel_duration//240
+        else:
+            time_limit = 1
+        self.df["Channel_Top"] = self.df["Channel_Top"].ffill(limit=time_limit)
+        self.df["Channel_Bottom"] = self.df["Channel_Bottom"].ffill(limit=time_limit) 
+        
 
         for row in self.df.itertuples():
             actual_id = row.Index
@@ -65,3 +84,14 @@ class Backtester:
 
             channel_top = row.Channel_Top
             channel_bottom = row.Channel_Bottom
+            if pd.notna(channel_bottom) and pd.notna(channel_top):
+                channel_height = channel_top - channel_bottom
+            
+            buyEntry = channel_top + channel_height * self.entry_height
+            sellEntry = channel_bottom - channel_height * self.entry_height
+            
+            mainBuyTP = channel_top + channel_height * self.tp
+            mainBuySL = channel_bottom - channel_height * self.sl
+            
+            mainSellTP = channel_bottom - channel_height * self.tp
+            mainSellSL = channel_top + channel_height * self.sl
