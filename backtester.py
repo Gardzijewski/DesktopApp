@@ -3,6 +3,10 @@ class Backtester:
     def __init__(self, df_candles, settings:dict):
         self.df = df_candles.copy() #zbior naszych swieczek         
         self.settings = settings.copy()
+        self.transaction_status = 0
+        self.actual_sl = None
+        self.actual_tp = None
+        self.actual_entry = None
 
         self.start_hour = int(settings['start_hour']) #godzina poczatku kanalu
         self.start_minute = int(settings['start_minute']) #minuta poczatku kanalu
@@ -84,14 +88,61 @@ class Backtester:
 
             channel_top = row.Channel_Top
             channel_bottom = row.Channel_Bottom
-            if pd.notna(channel_bottom) and pd.notna(channel_top):
-                channel_height = channel_top - channel_bottom
             
-                buyEntry = channel_top + channel_height * self.entry_height
-                sellEntry = channel_bottom - channel_height * self.entry_height
+            if self.transaction_status == 0:
+                if pd.notna(channel_bottom) and pd.notna(channel_top):
+                    channel_height = channel_top - channel_bottom
+                    
+                    buyEntry = channel_top + channel_height * self.entry_height
+                    sellEntry = channel_bottom - channel_height * self.entry_height
+                    
+                    mainBuyTP = channel_top + channel_height * self.tp
+                    mainBuySL = channel_bottom - channel_height * self.sl
+                    
+                    mainSellTP = channel_bottom - channel_height * self.tp
+                    mainSellSL = channel_top + channel_height * self.sl
+                    
+                    #otwieranie longa
+                    if high_price >= buyEntry:
+                        print(f"🔥 [{actual_id}] Otwieram LONGA po {buyEntry}")
+                        self.transaction_status = 1
+                        self.actual_tp = mainBuyTP
+                        self.actual_sl = mainBuySL
+                        self.actual_entry = buyEntry
+                    
+                    #otwierania shorta
+                    elif low_price <= sellEntry:
+                        print(f"🩸 [{actual_id}] Otwieram SHORTA po {sellEntry}")
+                        self.transaction_status = -1
+                        self.actual_tp = mainSellTP
+                        self.actual_sl = mainSellSL
+                        self.actual_entry = sellEntry
+            #logika long
+            elif self.transaction_status == 1:
                 
-                mainBuyTP = channel_top + channel_height * self.tp
-                mainBuySL = channel_bottom - channel_height * self.sl
+                if high_price >= self.actual_tp:
+                    print(f"✅ [{actual_id}] Zamknięto LONGA na TP!")
+                    self.actual_sl = None
+                    self.actual_tp = None
+                    self.actual_entry = None
+                    
+                elif low_price <= self.active_sl:
+                    print(f"❌ [{actual_id}] Zamknięto LONGA na SL!")
+                    self.actual_sl = None
+                    self.actual_tp = None
+                    self.actual_entry = None
+                    
+            #logika short
+            elif self.transaction_status == -1:
                 
-                mainSellTP = channel_bottom - channel_height * self.tp
-                mainSellSL = channel_top + channel_height * self.sl
+                if low_price <= self.actual_tp:
+                    print(f"✅ [{actual_id}] Zamknięto SHORTA na TP!")
+                    self.actual_sl = None
+                    self.actual_tp = None
+                    self.actual_entry = None
+                    
+                elif high_price >= self.actual_sl:
+                    print(f"❌ [{actual_id}] Zamknięto SHORTA na SL!")
+                    self.actual_sl = None
+                    self.actual_tp = None
+                    self.actual_entry = None
