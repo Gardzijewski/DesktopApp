@@ -44,19 +44,30 @@ class CapitalConnector(BaseInterface):
             if not df_local.empty:
                 last_date = df_local.index[-1]
                 now = pd.Timestamp.now(tz=last_date.tzinfo)
-                hours_diff = (now-last_date).total_seconds() / 3600.0
-                missing_candles = int(hours_diff * candles_per_hour) + 10
+                
+                # Różnica czasu w minutach
+                minutes_diff = (now - last_date).total_seconds() / 60.0
+                
+                # Wyciągamy czas trwania interwału z Twojego stringa (np. "15m" -> 15)
+                tf_minutes = {"15m": 15, "30m": 30, "1H": 60, "4H": 240, "1D": 1440}.get(timeframe, 60)
 
-                if missing_candles <= 10 and len(df_local) >= total_required:
-                    print(f"✅ Dane są aktualne. Zwracam dane z bufora.")
+                # ==========================================
+                # TARCZA: Jeśli od ostatniej świeczki minęło mniej minut 
+                # niż trwa interwał, kategorycznie zabraniamy pobierania.
+                # ==========================================
+                if minutes_diff < tf_minutes:
+                    print(f"✅ Dane w buforze są świeże (ostatnia świeca: {last_date.strftime('%H:%M')}). Nie pytam API.")
                     return df_local.tail(total_required)
                 
-                if len(df_local) < total_required:
-                    print(f"⚠️ Brakuje świeczek w buforze. Pobieram brakujące dane z API.")
+                # Jeśli plik jest przestarzały (np. odpalasz bota następnego dnia)
+                if len(df_local) < (total_required * 0.9): # Zostawiamy 10% marginesu na weekendy/braki danych
+                    print(f"⚠️ Brakuje głębokości historii ({len(df_local)}). Pobieram pełną paczkę z API.")
                     candles_to_fetch = total_required
-
                 else:
-                    print(f"⚠️ Brakuje świeczek w buforze. Pobieram brakujące dane z API.")
+                    # Dociągamy tylko brakujące świeczki
+                    hours_diff = minutes_diff / 60.0
+                    missing_candles = int(hours_diff * candles_per_hour) + 2
+                    print(f"⚠️ Bufor zdezaktualizowany. Dociągam ostatnie ~{missing_candles} świeczek.")
                     candles_to_fetch = missing_candles
         else:
             print(f"brakuje siwec")

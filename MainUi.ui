@@ -118,12 +118,32 @@
             <widget class="QComboBox" name="combo_candle_count">
              <item>
               <property name="text">
+               <string>1 świeca</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
                <string>2 świece</string>
               </property>
              </item>
              <item>
               <property name="text">
                <string>3 świece</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>4 świece</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>5 świece</string>
+              </property>
+             </item>
+             <item>
+              <property name="text">
+               <string>6 świece</string>
               </property>
              </item>
             </widget>
