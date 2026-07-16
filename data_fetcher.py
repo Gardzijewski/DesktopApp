@@ -128,8 +128,14 @@ class CapitalConnector(BaseInterface):
 
         processed_data = []
         for c in all_candles:
+            raw_date = pd.to_datetime(c["snapshotTime"])
+            if raw_date.tzinfo is None:
+                utc_date = raw_date.tz_localize("Europe/Warsaw").tz_convert("UTC").tz_localize(None)
+            else:
+                utc_date = raw_date.tz_convert("UTC").tz_localize(None)
+
             processed_data.append({
-                    "Date": pd.to_datetime(c["snapshotTime"]),
+                    "Date": utc_date,
                     "Open": c["openPrice"]["bid"],
                     "High": c["highPrice"]["bid"],
                     "Low": c["lowPrice"]["bid"],
