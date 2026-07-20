@@ -80,7 +80,7 @@ class CapitalConnector(BaseInterface):
         
         if login_response.status_code != 200:
             print("❌ Błąd logowania:", login_response.text)
-            return pd.DataFrame()
+            raise ValueError("Odmowa dostępu do Capital.com.\nSprawdź poprawność adresu Email, Hasła i Klucza API.")
 
         cst = login_response.headers.get('CST')
         x_sec = login_response.headers.get('X-SECURITY-TOKEN')

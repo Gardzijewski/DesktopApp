@@ -75,7 +75,11 @@ class Backtester:
         self.second_trade_id = None
 
     def _log_trade(self, t_id, t_type, signal, date_obj, price, qty, profit=None):
-        """Zapisuje transakcje w 100% z nazewnictwem TradingView"""
+        """Zapisuje transakcje w 100% z nazewnictwem TradingView z flagą Shredder Bar"""
+        
+        # Pancerne sprawdzenie, czy w momencie zapisu trwa żółta świeca
+        is_shredded = getattr(self, 'trade_was_shredded', False)
+        
         self.trade_history.append({
             "id": t_id,
             "type": t_type,
@@ -83,7 +87,8 @@ class Backtester:
             "date": date_obj.strftime("%Y-%m-%d %H:%M"),
             "price": price,
             "qty": qty,
-            "profit": profit
+            "profit": profit,
+            "is_yellow": is_shredded  # <-- DODANE
         })
 
     def backtest(self):
@@ -260,6 +265,7 @@ class Backtester:
                             self._log_trade(self.second_trade_id, "Zamknięcie pozycji krótkiej", close_reason, actual_id, close_price, self.actual_qty_2, won_amount_2)
                     
                     self.transaction_status = 0
+                    self.trade_was_shredded = False
                     self.actual_sl = None
                     self.actual_tp = None
                     self.actual_entry = None
@@ -335,6 +341,7 @@ class Backtester:
                         self._log_trade(self.second_trade_id, "Zamknięcie pozycji długiej", "Zamknij Kupno", actual_id, self.actual_sl, self.actual_qty_2, won_amount_2)
                         
                     self.actual_losestreak += 1
+                    self.trade_was_shredded = False
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                     self.transaction_status = 0
 
@@ -407,6 +414,7 @@ class Backtester:
                         self._log_trade(self.second_trade_id, "Zamknięcie pozycji krótkiej", "Zamknij Sprzedaż", actual_id, self.actual_sl, self.actual_qty_2, won_amount_2)
                         
                     self.actual_losestreak += 1
+                    self.trade_was_shredded = False
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                     self.transaction_status = 0
 
