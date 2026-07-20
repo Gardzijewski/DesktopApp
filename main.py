@@ -23,7 +23,7 @@ class BacktesterApp:
         # 1. Tworzymy Główne Okno
         self.window = QMainWindow()
         self.window.setWindowTitle("Autorski Backtester - Python Edition")
-        self.window.resize(1200, 800) # Lepszy rozmiar startowy dla mniejszych ekranów
+        self.window.resize(1200, 800)
 
         # 2. Główny widget to teraz Zakładki (Tabs)
         self.tabs = QTabWidget()
@@ -33,35 +33,20 @@ class BacktesterApp:
         """)
         self.window.setCentralWidget(self.tabs)
 
-        # --- ZAKŁADKA 1: BACKTEST (Ustawienia + Wyniki) ---
-        self.tab_backtest = QWidget()
-        self.tab_backtest_layout = QHBoxLayout(self.tab_backtest)
-        
-        # Używamy QSplitter, żebyś mógł rozciągać panele myszką!
-        self.splitter = QSplitter(Qt.Horizontal)
-        
+        # Tworzymy 3 puste panele dla naszych sekcji
         self.main_left_panel = QFrame()
         self.main_center_panel = QFrame()
-        
-        self.splitter.addWidget(self.main_left_panel)
-        self.splitter.addWidget(self.main_center_panel)
-        
-        # Ustawiamy proporcje: lewy panel zajmuje na start mniej miejsca niż tabele
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 3)
-        
-        self.tab_backtest_layout.addWidget(self.splitter)
-        self.tabs.addTab(self.tab_backtest, "📊 Uruchamianie i Wyniki")
-
-        # --- ZAKŁADKA 2: PORÓWNYWARKA ---
-        # Porównywarka dostaje całą drugą zakładkę dla siebie (100% szerokości)
         self.main_right_panel = QFrame()
-        self.tabs.addTab(self.main_right_panel, "🔍 Porównywarka TradingView")
+
+        # Wrzucamy każdy panel jako dedykowaną zakładkę
+        self.tabs.addTab(self.main_left_panel, "⚙️ Ustawienia Strategii")
+        self.tabs.addTab(self.main_center_panel, "📊 Wyniki Bota")
+        self.tabs.addTab(self.main_right_panel, "🔍 Porównywarka TV")
 
         self.connector = None
 
-        # 3. Inicjalizacja wszystkich paneli
-        # Kod w tych funkcjach sam automatycznie wstrzyknie się do odpowiednich QFrame'ów
+        # 3. Inicjalizacja wszystkich paneli 
+        # (Skrypty same wstrzykną swój layout do powyższych QFrame'ów)
         self.setup_left_panel()  
         self.setup_tables()
         self.setup_comparer_ui()
@@ -98,16 +83,46 @@ class BacktesterApp:
             print(f"⚠️ Nie udało się zapisać config.json: {e}")
 
     def setup_left_panel(self):
-        """Pancerne generowanie lewego panelu ustawień."""
+        """Pancerne generowanie lewego panelu ustawień z nowoczesnym UX."""
         layout = QVBoxLayout(self.main_left_panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        
+        # 1. Główny kontener wewnątrz scrolla
         scroll_content = QWidget()
-        form_layout = QFormLayout(scroll_content)
+        scroll_layout = QVBoxLayout(scroll_content)
+        scroll_layout.setContentsMargins(0, 0, 0, 0)
+        
+        # 2. Poziomy układ centrujący kartę (Pancerne rozwiązanie UX)
+        center_layout = QHBoxLayout()
+        center_layout.addStretch() # SPRĘŻYNA LEWA (wypycha formularz na środek)
+        
+        # 3. Karta formularza o sztywnej, eleganckiej szerokości
+        form_card = QWidget()
+        form_card.setMaximumWidth(600) 
+        form_card.setMinimumWidth(450)
+        
+        form_layout = QFormLayout(form_card)
+        form_layout.setSpacing(15)
+        form_layout.setContentsMargins(20, 20, 20, 40)
+        
+        # Etykiety wyrównujemy do LEWEJ, żeby przytuliły się do inputów
+        form_layout.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
-        # --- LOGOWANIE (Bezpieczne pola) ---
-        lbl_log = QLabel("DANE LOGOWANIA"); lbl_log.setStyleSheet("font-weight: bold; color: #55aaff; font-size: 14px;")
-        form_layout.addRow(lbl_log)
+        def create_header(text):
+            lbl = QLabel(text)
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setObjectName("sectionHeader")
+            return lbl
+
+        # --- LOGOWANIE ---
+        # (TUTAJ IDZIE CAŁA TWOJA LISTA INPUTÓW - ZOSTAW BEZ ZMIAN)
+
+        # --- LOGOWANIE ---
+        form_layout.addRow(create_header("DANE LOGOWANIA"))
 
         self.window.input_email = QLineEdit()
         self.window.input_email.setPlaceholderText("Wpisz email z Capital...")
@@ -123,11 +138,8 @@ class BacktesterApp:
         self.window.input_password.setPlaceholderText("Wpisz hasło...")
         form_layout.addRow("Hasło:", self.window.input_password)
 
-        form_layout.addRow(QLabel(""), QLabel("")) # Odstęp
-
         # --- USTAWIENIA GŁÓWNE ---
-        lbl_ust = QLabel("USTAWIENIA STRATEGII"); lbl_ust.setStyleSheet("font-weight: bold; color: #55aaff; font-size: 14px;")
-        form_layout.addRow(lbl_ust)
+        form_layout.addRow(create_header("USTAWIENIA STRATEGII"))
 
         self.window.combo_provider = QComboBox()
         self.window.combo_provider.addItems(["Capital"])
@@ -193,8 +205,8 @@ class BacktesterApp:
         self.window.input_close_hour = QLineEdit("23")
         form_layout.addRow("Godzina zamknięcia dnia:", self.window.input_close_hour)
 
-        lbl_bt = QLabel("OKRES BACKTESTU"); lbl_bt.setStyleSheet("font-weight: bold; color: #55aaff; font-size: 14px; margin-top: 10px;")
-        form_layout.addRow(lbl_bt)
+        # --- OKRES BACKTESTU ---
+        form_layout.addRow(create_header("OKRES BACKTESTU"))
 
         self.window.chk_limit_period = QCheckBox("Ograniczaj okres wstecz")
         self.window.chk_limit_period.setChecked(True)
@@ -203,8 +215,8 @@ class BacktesterApp:
         self.window.input_days_back = QLineEdit("365")
         form_layout.addRow("Dni wstecz do weryfikacji:", self.window.input_days_back)
 
-        lbl_ses = QLabel("ZAMYKANIE SESJI"); lbl_ses.setStyleSheet("font-weight: bold; color: #55aaff; font-size: 14px; margin-top: 10px;")
-        form_layout.addRow(lbl_ses)
+        # --- ZAMYKANIE SESJI ---
+        form_layout.addRow(create_header("ZAMYKANIE SESJI"))
 
         self.window.chk_close_friday = QCheckBox("Zamykaj przymusowo w piątek")
         self.window.chk_close_friday.setChecked(True)
@@ -213,8 +225,8 @@ class BacktesterApp:
         self.window.input_friday_close_hour = QLineEdit("23")
         form_layout.addRow("Godzina zamknięcia (piątek):", self.window.input_friday_close_hour)
 
-        lbl_mul = QLabel("MNOŻNIKI STRAT"); lbl_mul.setStyleSheet("font-weight: bold; color: #55aaff; font-size: 14px; margin-top: 10px;")
-        form_layout.addRow(lbl_mul)
+        # --- MNOŻNIKI STRAT ---
+        form_layout.addRow(create_header("MNOŻNIKI STRAT"))
 
         self.window.input_multiplier_1 = QLineEdit("2")
         form_layout.addRow("Mnożnik po 1 stracie:", self.window.input_multiplier_1)
@@ -231,17 +243,36 @@ class BacktesterApp:
 
         # Gigantyczny przycisk START
         self.window.btn_start = QPushButton("🚀 START BACKTESTU")
-        self.window.btn_start.setStyleSheet("background-color: #00509e; font-weight: bold; font-size: 18px; padding: 15px; margin-top: 10px; border-radius: 5px;")
+        self.window.btn_start.setStyleSheet("""
+            QPushButton {
+                background-color: #2962ff; 
+                color: white; 
+                font-weight: 900; 
+                font-size: 18px; 
+                padding: 16px; 
+                margin-top: 25px; 
+                border-radius: 8px;
+            }
+            QPushButton:hover { background-color: #1e4bd8; }
+            QPushButton:pressed { background-color: #1538a6; }
+        """)
         form_layout.addRow(self.window.btn_start)
+
+        # Pakujemy kartę między sprężyny i zabezpieczamy od dołu
+        center_layout.addWidget(form_card)
+        center_layout.addStretch() # SPRĘŻYNA PRAWA (wypycha formularz na środek)
+
+        scroll_layout.addLayout(center_layout)
+        scroll_layout.addStretch() # SPRĘŻYNA DOLNA (trzyma formularz przy górnej krawędzi)
 
         scroll.setWidget(scroll_content)
         layout.addWidget(scroll)
 
+        # --- Wczytanie zapisanych danych logowania na sam koniec budowy UI ---
         self.load_credentials()
 
     def setup_tables(self):
         """Konfiguruje nagłówki i wygląd obu tabel w środkowym panelu (całkowicie z kodu)."""
-        # 1. Tworzymy główny layout dla środkowego panelu
         center_layout = QVBoxLayout(self.main_center_panel)
 
         # 2. Tabela Podsumowująca (na górze)
@@ -255,13 +286,23 @@ class BacktesterApp:
         center_layout.addWidget(self.summary_table)
 
         # 3. Główna Tabela Transakcji (na dole)
-        self.window.tableWidget = QTableWidget() # <-- Tworzymy obiekt tabeli, którego brakowało!
+        self.window.tableWidget = QTableWidget()
         self.window.tableWidget.setColumnCount(7)
         self.window.tableWidget.setHorizontalHeaderLabels([
             "Nr", "Typ", "Sygnał", "Data i godzina", "Cena", "Ilość", "Zysk/Strata ($)"
         ])
-        self.window.tableWidget.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        
+        # PANCERNY FIX: Zabijamy domyślne, zepsute numerki z lewej strony!
+        self.window.tableWidget.verticalHeader().setVisible(False)
         self.window.tableWidget.setEditTriggers(QTableWidget.NoEditTriggers)
+
+        # Mądre skalowanie szerokości kolumn
+        header = self.window.tableWidget.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch) # Domyślnie rozciąga wszystko na pełną szerokość
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents) # "Nr" - dopasowane do małej liczby
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents) # "Typ" - dopasowane do tekstu
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents) # "Sygnał" - dopasowane do tekstu
+
         center_layout.addWidget(self.window.tableWidget)
 
     def setup_comparer_ui(self):
@@ -526,6 +567,8 @@ class BacktesterApp:
             QMessageBox.critical(self.window, "Błąd", "Wypełnij poprawnie wszystkie pola liczbowe!")
             return
 
+        self.tabs.setCurrentIndex(1)
+
         self.window.tableWidget.setRowCount(0)
         self.summary_table.setRowCount(0)
 
@@ -564,13 +607,140 @@ class BacktesterApp:
 def main():
     app = QApplication(sys.argv)
     
+    # --- GLOBALNY STYL APLIKACJI (CIEMNOSZARY MOTYW + WIĘKSZA CZCIONKA) ---
+    # --- GLOBALNY STYL APLIKACJI (MODERN DARK THEME PREMIUM) ---
     app.setStyleSheet("""
-        QWidget { background-color: #2b2b2b; color: #ffffff; }
-        QTableWidget { background-color: #1e1e1e; color: #ffffff; gridline-color: #444444; border: 1px solid #444444; }
-        QHeaderView::section { background-color: #3a3a3a; color: #ffffff; border: 1px solid #444444; padding: 4px; font-weight: bold; }
-        QPushButton { background-color: #3a3a3a; color: #ffffff; border: 1px solid #555555; border-radius: 4px; padding: 6px; }
-        QPushButton:hover { background-color: #505050; }
-        QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox { background-color: #3a3a3a; color: #ffffff; border: 1px solid #555555; padding: 2px; }
+        /* Tło główne i globalna czcionka */
+        QLabel#sectionHeader {
+            color: #3b82f6; /* Jasny, "neonowy" niebieski by mocno kontrastował z tłem */
+            font-size: 18px;
+            font-weight: 900;
+            padding-top: 30px; /* Duży odstęp od poprzedniej sekcji */
+            padding-bottom: 10px;
+            letter-spacing: 1px;
+        }
+        QWidget { 
+            background-color: #121215; 
+            color: #d1d5db; 
+            font-family: 'Segoe UI', Arial, sans-serif;
+            font-size: 14px; 
+        }
+
+        /* Nowoczesne Zakładki (Tabs) */
+        QTabWidget::pane { 
+            border: 1px solid #2b2b36; 
+            border-radius: 8px; 
+            background-color: #1a1a21;
+        }
+        QTabBar::tab { 
+            background-color: #121215; 
+            color: #9ca3af; 
+            padding: 12px 24px; 
+            font-weight: 600;
+            border-top-left-radius: 8px; 
+            border-top-right-radius: 8px;
+            border: 1px solid transparent;
+            margin-right: 4px;
+        }
+        QTabBar::tab:hover {
+            color: #ffffff;
+            background-color: #1a1a21;
+        }
+        QTabBar::tab:selected { 
+            background-color: #1a1a21; 
+            color: #2962ff; /* Kolor główny z TradingView */
+            border: 1px solid #2b2b36;
+            border-bottom-color: #1a1a21; /* Zlewa się z tłem poniżej */
+        }
+
+        /* Pola tekstowe i inputy */
+        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { 
+            background-color: #22222b; 
+            color: #ffffff; 
+            border: 1px solid #373745; 
+            border-radius: 6px; 
+            padding: 8px 12px; 
+            min-height: 20px;
+            selection-background-color: #2962ff;
+        }
+        QLineEdit:focus, QComboBox:focus { 
+            border: 1px solid #2962ff; /* Efekt "Glow" po kliknięciu */
+            background-color: #262633;
+        }
+        QComboBox::drop-down {
+            border: none;
+        }
+
+        /* Przyciski */
+        QPushButton { 
+            background-color: #2962ff; 
+            color: #ffffff; 
+            border: none; 
+            border-radius: 6px; 
+            padding: 12px 20px; 
+            font-weight: bold; 
+            font-size: 15px;
+        }
+        QPushButton:hover { background-color: #1e4bd8; }
+        QPushButton:pressed { background-color: #1538a6; }
+
+        /* Tabele - czysto i czytelnie */
+        QTableWidget { 
+            background-color: #1a1a21; 
+            alternate-background-color: #1e1e26;
+            color: #e5e7eb; 
+            gridline-color: #2b2b36; 
+            border: 1px solid #2b2b36; 
+            border-radius: 8px;
+        }
+        QHeaderView::section { 
+            background-color: #22222b; 
+            color: #9ca3af; 
+            border: none; 
+            border-right: 1px solid #2b2b36;
+            border-bottom: 1px solid #2b2b36;
+            padding: 12px; 
+            font-weight: bold; 
+            text-transform: uppercase;
+        }
+
+        /* Smukły Scrollbar (Zabija stary, windowsowy suwak) */
+        QScrollBar:vertical {
+            border: none;
+            background: #121215;
+            width: 12px;
+            margin: 0px 0px 0px 0px;
+        }
+        QScrollBar::handle:vertical {
+            background: #373745;
+            min-height: 30px;
+            border-radius: 6px;
+        }
+        QScrollBar::handle:vertical:hover {
+            background: #4b4b5e;
+        }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+            border: none;
+            background: none;
+            height: 0px;
+        }
+        
+        /* Czyste Checkboxy */
+        QCheckBox {
+            spacing: 8px;
+            font-size: 14px;
+        }
+        QCheckBox::indicator {
+            width: 18px;
+            height: 18px;
+            border: 1px solid #373745;
+            border-radius: 4px;
+            background-color: #22222b;
+        }
+        QCheckBox::indicator:checked {
+            background-color: #2962ff;
+            border-color: #2962ff;
+        }
     """)
     
     bot_app = BacktesterApp()

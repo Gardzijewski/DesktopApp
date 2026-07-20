@@ -12,51 +12,67 @@ class Comparer:
 
         for index, tv_trade in tradingview.iterrows():
             found_exact_match = False
-            closest_py_trade = None
+            best_match_py_trade = None
             
-            # Pancerne czyszczenie daty
-            tv_date = str(tv_trade["Data i godzina"]).strip()
+            tv_date_str = str(tv_trade["Data i godzina"]).strip()
+            # Wyciągamy samą datę (dzień) z pełnego stringa
+            tv_day = tv_date_str.split(" ")[0] if " " in tv_date_str else tv_date_str
+            tv_signal = str(tv_trade.get("Sygnał", "")).strip()
+            tv_type = str(tv_trade.get("Typ", "")).strip()
             
             for py_trade in trade_history:
-                py_date = str(py_trade["date"]).strip()
-                date_match = (py_date == tv_date)
+                py_date_str = str(py_trade["date"]).strip()
+                py_day = py_date_str.split(" ")[0] if " " in py_date_str else py_date_str
+                py_signal = str(py_trade["signal"]).strip()
                 
-                # Zapisujemy transakcję z bota jako "podejrzanego", bo zgadza się data
-                if date_match:
-                    closest_py_trade = py_trade
-                    
-                    price_match = False
-                    try:
-                        if pd.notna(tv_trade["Cena"]) and py_trade["price"] is not None:
-                            roznica = abs(float(py_trade["price"]) - float(tv_trade["Cena"]))
-                            if roznica <= 10.0:
-                                price_match = True
-                    except:
-                        pass
+                is_exact_time = (py_date_str == tv_date_str)
+                is_same_day = (py_day == tv_day)
+                is_same_signal = (py_signal == tv_signal)
+                
+                price_match = False
+                try:
+                    if pd.notna(tv_trade["Cena"]) and py_trade["price"] is not None:
+                        roznica = abs(float(py_trade["price"]) - float(tv_trade["Cena"]))
+                        if roznica <= 10.0:
+                            price_match = True
+                except:
+                    pass
 
-                    if price_match:
-                        found_exact_match = True
-                        break 
+                # PRIORYTET 1: Idealne dopasowanie (Czas co do minuty + Tolerancja Ceny)
+                if is_exact_time and price_match:
+                    found_exact_match = True
+                    best_match_py_trade = py_trade
+                    break 
+                
+                # PRIORYTET 2: Ten sam dzień i ten sam SYGNAŁ (np. "Zamknij Kupno")
+                # Bot wykonał akcję, ale ze względu na SL/TP stało się to o innej godzinie lub cenie.
+                # Nie zmieniamy 'found_exact_match' na True (to wciąż błąd), ale zapisujemy bota do wyświetlenia.
+                elif is_same_day and is_same_signal and not found_exact_match:
+                    best_match_py_trade = py_trade
+                    
+                # PRIORYTET 3: Fallback dla wciąż otwartych pozycji z TV (gdzie czas podmieniono przy eksporcie)
+                elif is_same_day and price_match and ("Otwarta" in tv_signal or "Otwarta" in tv_type):
+                    found_exact_match = True
+                    best_match_py_trade = py_trade
+                    break
 
             if found_exact_match:
                 matched_trades += 1
             else:
                 profit_val = tv_trade["Zysk USD"] if pd.notna(tv_trade["Zysk USD"]) else None
                 
-                # Pakujemy obie strony do słownika
-                tv_dict = {
-                    "id": tv_trade["Numer transakcji"],
-                    "type": tv_trade["Typ"],
-                    "signal": tv_trade["Sygnał"],
-                    "date": tv_trade["Data i godzina"],
-                    "price": tv_trade["Cena"],
-                    "qty": tv_trade["Wielkosc ilosc"],
-                    "profit": profit_val
-                }
-                
                 odd_trades_list.append({
-                    "tv": tv_dict,
-                    "bot": closest_py_trade # Jeśli bot nie wszedł, będzie tu None
+                    "tv": {
+                        "id": tv_trade["Numer transakcji"],
+                        "type": tv_trade["Typ"],
+                        "signal": tv_trade["Sygnał"],
+                        "date": tv_trade["Data i godzina"],
+                        "price": tv_trade["Cena"],
+                        "qty": tv_trade["Wielkosc ilosc"],
+                        "profit": profit_val
+                    },
+                    # Jeśli nie znalazł nawet po dniu/sygnale, wrzuci None ("BRAK AKCJI BOTA")
+                    "bot": best_match_py_trade 
                 })
 
         whole_percentage = (matched_trades / trades_quantity) * 100 if trades_quantity > 0 else 0
@@ -65,6 +81,18 @@ class Comparer:
 
     def PrepareFile(self, file_name):
         file = pd.read_csv(file_name, sep=',', encoding="UTF-8")
+        
+        # 1. Pancerne szukanie nagłówków kolumn niezależnie od waluty i języka z TV
+        zysk_col = next((col for col in file.columns if "Zysk" in col or "Profit" in col), None)
+        cena_col = next((col for col in file.columns if "Cena" in col or "Price" in col), "Cena USD")
+        
+        # 2. Czyszczenie wartości zysku (zamiana przecinków na kropki, usuwanie spacji i liter walut)
+        zysk_series = pd.Series([None]*len(file))
+        if zysk_col:
+            clean_zysk = file[zysk_col].astype(str)
+            clean_zysk = clean_zysk.str.replace(',', '.')  # Zabezpieczenie przed polskim formatem liczbowym
+            clean_zysk = clean_zysk.str.replace(r'[^\d.-]', '', regex=True) # Zostawiamy tylko cyfry, minus i kropkę
+            zysk_series = pd.to_numeric(clean_zysk, errors='coerce')
         
         # Formatujemy na czysty tekst YYYY-MM-DD HH:MM
         formatted_dates = pd.to_datetime(file["Data i godzina"]).dt.strftime("%Y-%m-%d %H:%M")
@@ -75,9 +103,9 @@ class Comparer:
                 "Typ": file["Typ"],
                 "Data i godzina" : formatted_dates,
                 "Sygnał" : file["Sygnał"],
-                "Cena" : file["Cena USD"],
+                "Cena" : file[cena_col],
                 "Wielkosc ilosc" : file["Wielkość (ilość)"],
-                "Zysk USD": file.get("Zysk USD", pd.Series([None]*len(file)))
+                "Zysk USD": zysk_series # Nazwa klucza "Zysk USD" zostaje, bo reszta logiki z niej korzysta
             }
         )
         
