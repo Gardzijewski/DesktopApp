@@ -18,6 +18,17 @@ class CapitalConnector(BaseInterface):
         self.base_url = "https://api-capital.backend-capital.com"
         
 
+    def get_data_dir(self):
+        """Tworzy ukryty folder dla danych świecowych CSV."""
+        if os.name == 'nt':
+            base_dir = os.getenv('APPDATA')
+        else:
+            base_dir = os.path.expanduser('~')
+            
+        data_dir = os.path.join(base_dir, 'AutorskiBacktester', 'MarketData')
+        os.makedirs(data_dir, exist_ok=True)
+        return data_dir
+
     def fetch_candles(self,symbol:str,timeframe:str,days_back:int) -> pd.DataFrame:
         intervals = {
             "15m": {"api":"MINUTE_15", "per_hour": 4},
@@ -32,7 +43,10 @@ class CapitalConnector(BaseInterface):
         candles_per_hour = interval_info["per_hour"]
 
         total_required = math.ceil(days_back * 24 * candles_per_hour)
-        file_name = f"dane_{symbol}_{timeframe}.csv"
+        
+        # --- PANCERNA ZMIANA ŚCIEŻKI DO PLIKU CSV ---
+        data_dir = self.get_data_dir()
+        file_name = os.path.join(data_dir, f"dane_{symbol}_{timeframe}.csv")
 
         df_local = pd.DataFrame()
         candles_to_fetch = total_required

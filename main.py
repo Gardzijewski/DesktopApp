@@ -54,14 +54,27 @@ class BacktesterApp:
         # 4. Podpięcie przycisku START
         self.window.btn_start.clicked.connect(self.run_backtest)
 
+    def get_app_dir(self):
+        """Tworzy i zwraca ukryty systemowy folder aplikacji (np. AppData)."""
+        import os
+        if os.name == 'nt': # System Windows
+            base_dir = os.getenv('APPDATA')
+        else: # Mac/Linux (fallback)
+            base_dir = os.path.expanduser('~')
+            
+        app_dir = os.path.join(base_dir, 'AutorskiBacktester')
+        os.makedirs(app_dir, exist_ok=True) # Pancerne: tworzy folder, jeśli go nie ma
+        return app_dir
+
     def load_credentials(self):
-        """Pancerne wczytywanie danych logowania z pliku JSON."""
-        config_file = "config.json"
+        """Pancerne wczytywanie danych logowania z ukrytego folderu."""
+        import json
+        config_file = os.path.join(self.get_app_dir(), "config.json")
+        
         if os.path.exists(config_file):
             try:
                 with open(config_file, 'r', encoding='utf-8') as f:
                     data = json.load(f)
-                    # Wrzucamy dane do okienek. Jeśli klucza nie ma, wrzucamy pusty string.
                     self.window.input_email.setText(data.get("email", ""))
                     self.window.input_api_key.setText(data.get("api_key", ""))
                     self.window.input_password.setText(data.get("password", ""))
@@ -69,8 +82,10 @@ class BacktesterApp:
                 print(f"⚠️ Nie udało się wczytać config.json (plik może być uszkodzony): {e}")
 
     def save_credentials(self, email, api_key, password):
-        """Zapisuje poprawne dane do pliku JSON."""
-        config_file = "config.json"
+        """Zapisuje poprawne dane do pliku JSON w ukrytym folderze."""
+        import json
+        config_file = os.path.join(self.get_app_dir(), "config.json")
+        
         try:
             data = {
                 "email": email,
@@ -81,6 +96,7 @@ class BacktesterApp:
                 json.dump(data, f, indent=4)
         except Exception as e:
             print(f"⚠️ Nie udało się zapisać config.json: {e}")
+    
 
     def setup_left_panel(self):
         """Pancerne generowanie lewego panelu ustawień z nowoczesnym UX."""
