@@ -1,0 +1,789 @@
+import sys
+import os
+import time
+import json
+from PySide6.QtWidgets import (QApplication, QMessageBox, QHeaderView, QTableWidgetItem, 
+                               QTableWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, 
+                               QFileDialog, QMainWindow, QWidget, QFrame, QScrollArea,
+                               QFormLayout, QComboBox, QLineEdit, QCheckBox,
+                               QTabWidget) 
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+import pandas as pd
+from comparer import Comparer
+from settings_parser import get_settings
+from data_fetcher import CapitalConnector
+from backtester import Backtester
+
+class BacktesterApp:
+    def __init__(self):
+        self.window = QMainWindow()
+        self.window.setWindowTitle("Autorski Backtester - Python Edition")
+        self.window.resize(1200, 800)
+
+        
+        self.tabs = QTabWidget()
+        self.tabs.setStyleSheet("""
+            QTabBar::tab { background-color: #3a3a3a; padding: 10px 20px; margin-right: 2px; font-weight: bold; }
+            QTabBar::tab:selected { background-color: #00509e; }
+        """)
+        self.window.setCentralWidget(self.tabs)
+
+        # 3 glowne panele
+        self.main_left_panel = QFrame()
+        self.main_center_panel = QFrame()
+        self.main_right_panel = QFrame()
+
+        # kazdy panel to 1 zakladka
+        self.tabs.addTab(self.main_left_panel, "⚙️ Ustawienia Strategii")
+        self.tabs.addTab(self.main_center_panel, "📊 Wyniki Bota")
+        self.tabs.addTab(self.main_right_panel, "🔍 Porównywarka TV")
+
+        self.connector = None
+
+        # 3. Inicjalizacja wszystkich paneli 
+        self.setup_left_panel()  
+        self.setup_tables()
+        self.setup_comparer_ui()
+        
+        self.window.btn_start.clicked.connect(self.run_backtest)
+
+    def get_app_dir(self):
+        """Tworzy i zwraca ukryty systemowy folder aplikacji"""
+        import os
+        if os.name == 'nt':
+            base_dir = os.getenv('APPDATA')
+        else:
+            base_dir = os.path.expanduser('~')
+            
+        app_dir = os.path.join(base_dir, 'AutorskiBacktester')
+        os.makedirs(app_dir, exist_ok=True)
+        return app_dir
+
+    def load_credentials(self):
+        """Pancerne wczytywanie danych logowania z ukrytego folderu."""
+        import json
+        config_file = os.path.join(self.get_app_dir(), "config.json")
+        
+        if os.path.exists(config_file):
+            try:
+                with open(config_file, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    self.window.input_email.setText(data.get("email", ""))
+                    self.window.input_api_key.setText(data.get("api_key", ""))
+                    self.window.input_password.setText(data.get("password", ""))
+            except Exception as e:
+                print(f"⚠️ Nie udało się wczytać config.json (plik może być uszkodzony): {e}")
+
+    def save_credentials(self, email, api_key, password):
+        """Zapisuje poprawne dane do pliku JSON w ukrytym folderze."""
+        import json
+        config_file = os.path.join(self.get_app_dir(), "config.json")
+        
+        try:
+            data = {
+                "email": email,
+                "api_key": api_key,
+                "password": password
+            }
+            with open(config_file, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=4)
+        except Exception as e:
+            print(f"⚠️ Nie udało się zapisać config.json: {e}")
+    
+
+    def setup_left_panel(self):
+        """Pancerne generowanie lewego panelu ustawień z nowoczesnym UX."""
+        layout = QVBoxLayout(self.main_left_panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        
+        scroll_content = QWidget()
+        scroll_layout = QVBoxLayout(scroll_content)
+        scroll_layout.setContentsMargins(0, 0, 0, 0)
+        
+        center_layout = QHBoxLayout()
+        center_layout.addStretch()
+        
+        form_card = QWidget()
+        form_card.setMaximumWidth(600) 
+        form_card.setMinimumWidth(450)
+        
+        form_layout = QFormLayout(form_card)
+        form_layout.setSpacing(15)
+        form_layout.setContentsMargins(20, 20, 20, 40)
+        
+        form_layout.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+        def create_header(text):
+            lbl = QLabel(text)
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setObjectName("sectionHeader")
+            return lbl
+
+        # --- LOGOWANIE ---
+        form_layout.addRow(create_header("DANE LOGOWANIA"))
+
+        self.window.input_email = QLineEdit()
+        self.window.input_email.setPlaceholderText("Wpisz email z Capital...")
+        form_layout.addRow("Adres Email:", self.window.input_email)
+
+        self.window.input_api_key = QLineEdit()
+        self.window.input_api_key.setEchoMode(QLineEdit.Password)
+        self.window.input_api_key.setPlaceholderText("Wpisz klucz API...")
+        form_layout.addRow("Klucz API:", self.window.input_api_key)
+
+        self.window.input_password = QLineEdit()
+        self.window.input_password.setEchoMode(QLineEdit.Password)
+        self.window.input_password.setPlaceholderText("Wpisz hasło...")
+        form_layout.addRow("Hasło:", self.window.input_password)
+
+        # --- USTAWIENIA GŁÓWNE ---
+        form_layout.addRow(create_header("USTAWIENIA STRATEGII"))
+
+        self.window.combo_provider = QComboBox()
+        self.window.combo_provider.addItems(["Capital"])
+        form_layout.addRow("Dostawca danych:", self.window.combo_provider)
+
+        self.window.combo_timeframe = QComboBox()
+        self.window.combo_timeframe.addItems(["15m", "30m", "1H", "4H"])
+        form_layout.addRow("Interwał (Timeframe):", self.window.combo_timeframe)
+
+        self.window.input_symbol = QLineEdit("US100")
+        form_layout.addRow("Symbol rynkowy:", self.window.input_symbol)
+
+        self.window.combo_candle_count = QComboBox()
+        self.window.combo_candle_count.addItems(["1 świeca", "2 świece", "3 świece", "4 świece", "5 świece", "6 świece"])
+        form_layout.addRow("Liczba świec do kanału:", self.window.combo_candle_count)
+
+        self.window.chk_use_body = QCheckBox("Użyj korpusu świecy do kanału (zamiast knotów)")
+        form_layout.addRow(self.window.chk_use_body)
+
+        self.window.input_start_hour = QLineEdit("14")
+        form_layout.addRow("Godzina startu strategii:", self.window.input_start_hour)
+
+        self.window.input_start_minute = QLineEdit("0")
+        form_layout.addRow("Minuta startu kanału:", self.window.input_start_minute)
+
+        self.window.input_channel_duration = QLineEdit("240")
+        form_layout.addRow("Czas trwania kanału (min):", self.window.input_channel_duration)
+
+        self.window.input_entry_amount = QLineEdit("10000")
+        form_layout.addRow("Stawka główna (USD):", self.window.input_entry_amount)
+
+        self.window.input_spread = QLineEdit("1.2")
+        form_layout.addRow("Średni Spread (punkty):", self.window.input_spread)
+
+        self.window.input_first_trade_percent = QLineEdit("5")
+        form_layout.addRow("Dystans pierwszej transakcji (%):", self.window.input_first_trade_percent)
+
+        self.window.input_second_trade_percent = QLineEdit("0")
+        form_layout.addRow("Dystans drugiej transakcji (%):", self.window.input_second_trade_percent)
+
+        self.window.input_second_trade_stake = QLineEdit("0")
+        form_layout.addRow("Stawka 2-giej transakcji (% 1-szej):", self.window.input_second_trade_stake)
+
+        self.window.input_take_profit = QLineEdit("100")
+        form_layout.addRow("Take Profit (%):", self.window.input_take_profit)
+
+        self.window.input_stop_loss = QLineEdit("0")
+        form_layout.addRow("Stop Loss (%):", self.window.input_stop_loss)
+
+        self.window.chk_allow_jump = QCheckBox("Pozwalaj na luki (gap) poza kanałem")
+        form_layout.addRow(self.window.chk_allow_jump)
+
+        self.window.input_min_candle_height = QLineEdit("0")
+        form_layout.addRow("Min. wysokość kanału:", self.window.input_min_candle_height)
+
+        self.window.input_max_candle_height = QLineEdit("2000")
+        form_layout.addRow("Max. wysokość kanału:", self.window.input_max_candle_height)
+
+        self.window.chk_close_eod = QCheckBox("Zamykaj pozycje na koniec dnia")
+        self.window.chk_close_eod.setChecked(True)
+        form_layout.addRow(self.window.chk_close_eod)
+
+        self.window.input_close_hour = QLineEdit("23")
+        form_layout.addRow("Godzina zamknięcia dnia:", self.window.input_close_hour)
+
+        # --- OKRES BACKTESTU ---
+        form_layout.addRow(create_header("OKRES BACKTESTU"))
+
+        self.window.chk_limit_period = QCheckBox("Ograniczaj okres wstecz")
+        self.window.chk_limit_period.setChecked(True)
+        form_layout.addRow(self.window.chk_limit_period)
+
+        self.window.input_days_back = QLineEdit("365")
+        form_layout.addRow("Dni wstecz do weryfikacji:", self.window.input_days_back)
+
+        # --- ZAMYKANIE SESJI ---
+        form_layout.addRow(create_header("ZAMYKANIE SESJI"))
+
+        self.window.chk_close_friday = QCheckBox("Zamykaj przymusowo w piątek")
+        self.window.chk_close_friday.setChecked(True)
+        form_layout.addRow(self.window.chk_close_friday)
+
+        self.window.input_friday_close_hour = QLineEdit("23")
+        form_layout.addRow("Godzina zamknięcia (piątek):", self.window.input_friday_close_hour)
+
+        # --- MNOŻNIKI STRAT ---
+        form_layout.addRow(create_header("MNOŻNIKI STRAT"))
+
+        self.window.input_multiplier_1 = QLineEdit("2")
+        form_layout.addRow("Mnożnik po 1 stracie:", self.window.input_multiplier_1)
+        self.window.input_multiplier_2 = QLineEdit("2")
+        form_layout.addRow("Mnożnik po 2 stratach:", self.window.input_multiplier_2)
+        self.window.input_multiplier_3 = QLineEdit("2")
+        form_layout.addRow("Mnożnik po 3 stratach:", self.window.input_multiplier_3)
+        self.window.input_multiplier_4 = QLineEdit("2")
+        form_layout.addRow("Mnożnik po 4 stratach:", self.window.input_multiplier_4)
+        self.window.input_multiplier_5 = QLineEdit("2")
+        form_layout.addRow("Mnożnik po 5 stratach:", self.window.input_multiplier_5)
+        self.window.input_multiplier_6 = QLineEdit("2")
+        form_layout.addRow("Mnożnik po 6 stratach:", self.window.input_multiplier_6)
+
+        # Gigantyczny przycisk START
+        self.window.btn_start = QPushButton("🚀 START BACKTESTU")
+        self.window.btn_start.setStyleSheet("""
+            QPushButton {
+                background-color: #2962ff; 
+                color: white; 
+                font-weight: 900; 
+                font-size: 18px; 
+                padding: 16px; 
+                margin-top: 25px; 
+                border-radius: 8px;
+            }
+            QPushButton:hover { background-color: #1e4bd8; }
+            QPushButton:pressed { background-color: #1538a6; }
+        """)
+        form_layout.addRow(self.window.btn_start)
+
+        # Pakujemy kartę między sprężyny i zabezpieczamy od dołu
+        center_layout.addWidget(form_card)
+        center_layout.addStretch() # SPRĘŻYNA PRAWA (wypycha formularz na środek)
+
+        scroll_layout.addLayout(center_layout)
+        scroll_layout.addStretch() # SPRĘŻYNA DOLNA (trzyma formularz przy górnej krawędzi)
+
+        scroll.setWidget(scroll_content)
+        layout.addWidget(scroll)
+
+        # --- Wczytanie zapisanych danych logowania na sam koniec budowy UI ---
+        self.load_credentials()
+
+    def setup_tables(self):
+        """Konfiguruje nagłówki i wygląd obu tabel w środkowym panelu (całkowicie z kodu)."""
+        center_layout = QVBoxLayout(self.main_center_panel)
+
+        # 2. Tabela Podsumowująca (na górze)
+        self.summary_table = QTableWidget()
+        self.summary_table.setColumnCount(2)
+        self.summary_table.setHorizontalHeaderLabels(["Statystyka", "Wartość"])
+        self.summary_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.summary_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.summary_table.verticalHeader().setVisible(False)
+        self.summary_table.setMaximumHeight(350) 
+        center_layout.addWidget(self.summary_table)
+
+        # 3. Główna Tabela Transakcji (na dole)
+        self.window.tableWidget = QTableWidget()
+        self.window.tableWidget.setColumnCount(7)
+        self.window.tableWidget.setHorizontalHeaderLabels([
+            "Nr", "Typ", "Sygnał", "Data i godzina", "Cena", "Ilość", "Zysk/Strata ($)"
+        ])
+        
+        self.window.tableWidget.verticalHeader().setVisible(False)
+        self.window.tableWidget.setEditTriggers(QTableWidget.NoEditTriggers)
+
+        # Mądre skalowanie szerokości kolumn
+        header = self.window.tableWidget.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch) # Domyślnie rozciąga wszystko na pełną szerokość
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents) # "Nr" - dopasowane do małej liczby
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents) # "Typ" - dopasowane do tekstu
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents) # "Sygnał" - dopasowane do tekstu
+
+        center_layout.addWidget(self.window.tableWidget)
+
+    def setup_comparer_ui(self):
+        """Tworzy dynamicznie interfejs porównywarki w prawym panelu."""
+        right_layout = QVBoxLayout(self.main_right_panel)
+
+        self.btn_load_csv = QPushButton("1. Załącz plik CSV z TradingView")
+        self.btn_load_csv.clicked.connect(self.load_tv_file)
+        right_layout.addWidget(self.btn_load_csv)
+
+        self.lbl_file_path = QLabel("Brak załączonego pliku")
+        self.lbl_file_path.setWordWrap(True)
+        self.lbl_file_path.setStyleSheet("color: #aaaaaa; margin-bottom: 10px;")
+        right_layout.addWidget(self.lbl_file_path)
+
+        self.btn_compare = QPushButton("2. Porównaj Wyniki")
+        self.btn_compare.clicked.connect(self.run_comparison)
+        self.btn_compare.setStyleSheet("background-color: #00509e; font-weight: bold; padding: 10px;")
+        right_layout.addWidget(self.btn_compare)
+
+        self.compare_stats_table = QTableWidget()
+        self.compare_stats_table.setColumnCount(2)
+        self.compare_stats_table.setHorizontalHeaderLabels(["Porównanie", "Wynik"])
+        self.compare_stats_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.compare_stats_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.compare_stats_table.verticalHeader().setVisible(False)
+        self.compare_stats_table.setMaximumHeight(85)
+        right_layout.addWidget(self.compare_stats_table)
+
+        # --- SEKCJA: LUSTRZANE ODBICIE (Dwie tabele) ---
+        lbl_mismatches = QLabel("Wizualizacja rozjazdów: TradingView vs Bot")
+        lbl_mismatches.setStyleSheet("font-weight: bold; margin-top: 10px; color: #ffaa00; font-size: 14px;")
+        right_layout.addWidget(lbl_mismatches)
+
+        tables_layout = QHBoxLayout()
+        
+        # Tabela 1: TradingView
+        self.tv_mismatch_table = QTableWidget()
+        self.tv_mismatch_table.setColumnCount(5)
+        self.tv_mismatch_table.setHorizontalHeaderLabels(["TV Sygnał", "Data", "Cena", "Ilość", "Zysk ($)"])
+        self.tv_mismatch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tv_mismatch_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        
+        # Tabela 2: Bot Python
+        self.bot_mismatch_table = QTableWidget()
+        self.bot_mismatch_table.setColumnCount(5)
+        self.bot_mismatch_table.setHorizontalHeaderLabels(["Bot Sygnał", "Data", "Cena", "Ilość", "Zysk ($)"])
+        self.bot_mismatch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.bot_mismatch_table.setEditTriggers(QTableWidget.NoEditTriggers)
+
+        tables_layout.addWidget(self.tv_mismatch_table)
+        tables_layout.addWidget(self.bot_mismatch_table)
+        
+        right_layout.addLayout(tables_layout)
+
+        self.bot_mismatch_table.itemClicked.connect(self.show_candle_details)
+
+    def setup_login_ui(self):
+        """Generuje panel logowania w 100% z poziomu kodu i wstrzykuje go na górę."""
+        from PySide6.QtWidgets import QLineEdit
+        
+        # 1. Tworzymy pola
+        self.input_email = QLineEdit()
+        self.input_email.setPlaceholderText("Wpisz email...")
+        self.input_email.setStyleSheet("background-color: #3a3a3a; color: #ffffff; border: 1px solid #555555; padding: 2px;")
+        
+        self.input_api_key = QLineEdit()
+        self.input_api_key.setPlaceholderText("Wpisz API Key...")
+        self.input_api_key.setEchoMode(QLineEdit.Password) # Pancernie: ukrywa znaki
+        self.input_api_key.setStyleSheet("background-color: #3a3a3a; color: #ffffff; border: 1px solid #555555; padding: 2px;")
+        
+        self.input_password = QLineEdit()
+        self.input_password.setPlaceholderText("Wpisz hasło...")
+        self.input_password.setEchoMode(QLineEdit.Password) # Pancernie: ukrywa znaki
+        self.input_password.setStyleSheet("background-color: #3a3a3a; color: #ffffff; border: 1px solid #555555; padding: 2px;")
+        
+        form_layout = self.window.scrollAreaWidgetContents_2.layout()
+        
+        # 3. Wstawiamy na samą górę (indeks 0). 
+        # Ponieważ wstawiamy zawsze na pozycję 0, robimy to od dołu do góry.
+        form_layout.insertRow(0, "Hasło:", self.input_password)
+        form_layout.insertRow(0, "Klucz API:", self.input_api_key)
+        form_layout.insertRow(0, "Adres Email:", self.input_email)
+
+    def load_tv_file(self):
+        """Otwiera okno dialogowe do wyboru pliku CSV."""
+        file_path, _ = QFileDialog.getOpenFileName(self.window, "Wybierz plik CSV", "", "CSV Files (*.csv)")
+        if file_path:
+            self.tv_file_path = file_path
+            self.lbl_file_path.setText(f"Plik: {file_path.split('/')[-1]}")
+
+    def run_comparison(self):
+        """Odpala moduł porównujący i wyświetla błędy lustrzanie."""
+        if not hasattr(self, 'tv_file_path') or not self.tv_file_path:
+            QMessageBox.warning(self.window, "Błąd", "Najpierw załącz plik CSV z TradingView!")
+            return
+            
+        if not hasattr(self, 'silnik') or not self.silnik.trade_history:
+            QMessageBox.warning(self.window, "Błąd", "Najpierw odpal backtest bota (START), żeby mieć z czym porównać!")
+            return
+            
+        try:
+            #zwracamy zgodnosc w procentach i tablice zlych transakcji
+            comparer = Comparer()
+            zgodnosc_pct, odd_trades = comparer.Compare(self.silnik.trade_history, self.tv_file_path)
+            
+            self.compare_stats_table.setRowCount(2)
+            self.compare_stats_table.setItem(0, 0, QTableWidgetItem("Zgodność (%)"))
+            item_pct = QTableWidgetItem(f"{zgodnosc_pct:.2f} %")
+            item_pct.setTextAlignment(Qt.AlignCenter)
+            item_pct.setForeground(Qt.green if zgodnosc_pct == 100 else Qt.red)
+            self.compare_stats_table.setItem(0, 1, item_pct)
+            
+            self.compare_stats_table.setItem(1, 0, QTableWidgetItem("Błędnych transakcji"))
+            item_odd = QTableWidgetItem(str(len(odd_trades)))
+            item_odd.setTextAlignment(Qt.AlignCenter)
+            item_odd.setForeground(Qt.red if len(odd_trades) > 0 else Qt.green)
+            self.compare_stats_table.setItem(1, 1, item_odd)
+            
+            # Wypełniamy obie tabele ramię w ramię
+            self.tv_mismatch_table.setRowCount(len(odd_trades))
+            self.bot_mismatch_table.setRowCount(len(odd_trades))
+            
+            for row_idx, trade_pair in enumerate(odd_trades):
+                # --- STRONA LEWA: TRADINGVIEW ---
+                tv = trade_pair["tv"]
+                self.tv_mismatch_table.setItem(row_idx, 0, QTableWidgetItem(str(tv['signal'])))
+                self.tv_mismatch_table.setItem(row_idx, 1, QTableWidgetItem(str(tv['date'])))
+                self.tv_mismatch_table.setItem(row_idx, 2, QTableWidgetItem(f"{float(tv['price']):.5f}" if pd.notna(tv['price']) else "-"))
+                self.tv_mismatch_table.setItem(row_idx, 3, QTableWidgetItem(f"{float(tv['qty']):.5f}" if pd.notna(tv['qty']) else "-"))
+                
+                if tv['profit'] is not None and pd.notna(tv['profit']):
+                    item_profit = QTableWidgetItem(f"{float(tv['profit']):.2f}")
+                    item_profit.setForeground(Qt.green if float(tv['profit']) > 0 else Qt.red)
+                else:
+                    item_profit = QTableWidgetItem("-")
+                self.tv_mismatch_table.setItem(row_idx, 4, item_profit)
+
+                # --- STRONA PRAWA: BOT PYTHON ---
+                bot = trade_pair["bot"]
+                if bot:
+                    # Odczytujemy flagę z bota
+                    is_yellow = bot.get("is_yellow", False)
+                    signal_str = f"🟨 {bot['signal']}" if is_yellow else str(bot['signal'])
+                    
+                    item_signal = QTableWidgetItem(signal_str)
+
+                    item_signal.setData(Qt.UserRole, bot)
+
+                    item_date = QTableWidgetItem(str(bot['date']))
+                    item_price = QTableWidgetItem(f"{bot['price']:.5f}" if bot['price'] is not None else "-")
+                    item_qty = QTableWidgetItem(f"{bot['qty']:.5f}" if bot['qty'] is not None else "-")
+                    
+                    if bot['profit'] is not None:
+                        item_profit = QTableWidgetItem(f"{bot['profit']:.2f}")
+                        if not is_yellow:
+                            item_profit.setForeground(Qt.green if float(bot['profit']) > 0 else Qt.red)
+                    else:
+                        item_profit = QTableWidgetItem("-")
+
+                    # Wizualny alarm dla żółtych świec
+                    if is_yellow:
+                        yellow_bg = QColor(60, 50, 0)       # Ciemny, zgaszony żółty (nie razi w Dark Mode)
+                        yellow_text = QColor(255, 215, 0)   # Złoty tekst dla kontrastu
+                        
+                        for item in (item_signal, item_date, item_price, item_qty, item_profit):
+                            item.setBackground(yellow_bg)
+                            item.setForeground(yellow_text)
+
+                    self.bot_mismatch_table.setItem(row_idx, 0, item_signal)
+                    self.bot_mismatch_table.setItem(row_idx, 1, item_date)
+                    self.bot_mismatch_table.setItem(row_idx, 2, item_price)
+                    self.bot_mismatch_table.setItem(row_idx, 3, item_qty)
+                    self.bot_mismatch_table.setItem(row_idx, 4, item_profit)
+                else:
+                    # Bot przegapił to wejście! Wypełniamy komórki na szaro.
+                    for col in range(5):
+                        empty_item = QTableWidgetItem("BRAK AKCJI BOTA")
+                        empty_item.setForeground(QColor(100, 100, 100))
+                        self.bot_mismatch_table.setItem(row_idx, col, empty_item)
+                
+        except Exception as e:
+            QMessageBox.critical(self.window, "Błąd Porównania", f"Wystąpił błąd:\n{str(e)}")
+            import traceback
+            traceback.print_exc()
+
+    def populate_summary(self, silnik, exec_time):
+        """Wypełnia główną tabelę podsumowującą danymi z bota (lewa strona)."""
+        tv_stats = silnik.get_summary_table()
+        tv_stats["Czas wykonania"] = f"{exec_time:.3f} s"
+        
+        self.summary_table.setRowCount(len(tv_stats))
+        for row_idx, (name, val) in enumerate(tv_stats.items()):
+            item_name = QTableWidgetItem(name)
+            item_val = QTableWidgetItem(str(val))
+            
+            item_val.setTextAlignment(Qt.AlignCenter)
+            font = item_name.font()
+            font.setBold(True)
+            item_name.setFont(font)
+            
+            # Kolorowanie
+            if "Wygrane" in name and name != "Procent Wygranych":
+                item_name.setForeground(Qt.green); item_val.setForeground(Qt.green)
+            elif "Straty" in name and not name.startswith("Serie") and name != "Aktualna Seria Strat":
+                item_name.setForeground(Qt.red); item_val.setForeground(Qt.red)
+            elif "Serie po" in name or name == "Aktualna Seria Strat":
+                orange_color = QColor(255, 165, 0)
+                item_name.setForeground(orange_color); item_val.setForeground(orange_color)
+            elif name == "Zysk Netto":
+                item_val.setFont(font)
+                item_val.setText(f"{val} $")
+                try:
+                    if float(val) > 0:
+                        item_name.setForeground(Qt.green); item_val.setForeground(Qt.green)
+                    elif float(val) < 0:
+                        item_name.setForeground(Qt.red); item_val.setForeground(Qt.red)
+                except: pass
+            
+            self.summary_table.setItem(row_idx, 0, item_name)
+            self.summary_table.setItem(row_idx, 1, item_val)
+
+    def show_candle_details(self, item):
+        """Wyciąga ukryte dane z klikniętego rzędu i wyświetla szczegóły świecy."""
+        # Pobieramy numer klikniętego rzędu
+        row = item.row()
+        
+        # Dane ukryliśmy w pierwszej kolumnie (Sygnał), więc pobieramy tę komórkę
+        signal_item = self.bot_mismatch_table.item(row, 0)
+        
+        # Wyciągamy nasz słownik!
+        bot_data = signal_item.data(Qt.UserRole)
+        
+        if bot_data:
+            # Pamiętaj, że w backtester.py nazwałeś te klucze z dopiskiem _price!
+            open_p = bot_data.get("open_price", "Brak")
+            high_p = bot_data.get("high_price", "Brak")
+            low_p = bot_data.get("low_price", "Brak")
+            close_p = bot_data.get("close_price", "Brak")
+            
+            # Tworzymy ładny komunikat
+            msg = (
+                f"Szczegóły wejścia Bota:\n"
+                f"Data: {bot_data.get('date', '')}\n"
+                f"Sygnał: {bot_data.get('signal', '')}\n\n"
+                f"📈 High:  {high_p}\n"
+                f"🟢 Open:  {open_p}\n"
+                f"🔴 Close: {close_p}\n"
+                f"📉 Low:   {low_p}"
+            )
+            
+            QMessageBox.information(self.window, "Dane Świecy (OHLC)", msg)
+
+    def populate_table(self, trade_history):
+        """Wpisuje historię transakcji prosto do głównej tabeli UI."""
+        self.window.tableWidget.setRowCount(len(trade_history))
+        for row_idx, trade in enumerate(trade_history):
+            item_id = QTableWidgetItem(str(trade['id']))
+            item_type = QTableWidgetItem(trade['type'])
+            item_signal = QTableWidgetItem(trade['signal'])
+            item_date = QTableWidgetItem(trade['date'])
+            item_price = QTableWidgetItem(f"{trade['price']:.5f}")
+            item_qty = QTableWidgetItem(f"{trade['qty']:.5f}")
+            
+            if trade['profit'] is not None:
+                item_profit = QTableWidgetItem(f"{trade['profit']:.2f}")
+                if trade['profit'] > 0: item_profit.setForeground(Qt.green)
+                elif trade['profit'] < 0: item_profit.setForeground(Qt.red)
+            else:
+                item_profit = QTableWidgetItem("-")
+                
+            self.window.tableWidget.setItem(row_idx, 0, item_id)
+            self.window.tableWidget.setItem(row_idx, 1, item_type)
+            self.window.tableWidget.setItem(row_idx, 2, item_signal)
+            self.window.tableWidget.setItem(row_idx, 3, item_date)
+            self.window.tableWidget.setItem(row_idx, 4, item_price)
+            self.window.tableWidget.setItem(row_idx, 5, item_qty)
+            self.window.tableWidget.setItem(row_idx, 6, item_profit)
+
+    def run_backtest(self):
+        """Pobiera dane, odpala bota i wyświetla wyniki."""
+        email = self.window.input_email.text().strip()
+        api_key = self.window.input_api_key.text().strip()
+        password = self.window.input_password.text().strip()
+
+        if not email or not api_key or not password:
+            QMessageBox.warning(self.window, "Błąd Logowania", "Wypełnij wszystkie 3 pola (Email, Klucz API, Hasło)!")
+            return
+        
+        self.save_credentials(email, api_key, password)
+
+        self.connector = CapitalConnector(api_key,password,email)
+
+        try:
+            settings = get_settings(self.window)
+        except ValueError:
+            QMessageBox.critical(self.window, "Błąd", "Wypełnij poprawnie wszystkie pola liczbowe!")
+            return
+
+        self.tabs.setCurrentIndex(1)
+
+        self.window.tableWidget.setRowCount(0)
+        self.summary_table.setRowCount(0)
+
+        start_time = time.perf_counter()
+        
+        try:
+            df_candles = self.connector.fetch_candles(
+                symbol=settings['symbol'], 
+                timeframe=settings['timeframe'], 
+                days_back=settings['days_back']
+            )
+        except ValueError as e:
+            QMessageBox.critical(self.window, "Błąd Autoryzacji", str(e))
+            return
+        
+        if df_candles.empty:
+            QMessageBox.critical(self.window, "Błąd", "Nie udało się pobrać danych.")
+            return
+
+        try:
+            silnik = Backtester(df_candles, settings)
+            silnik.backtest()
+
+            # Zapisanie silnika w klasie (aby comparer miał do niego dostęp)
+            self.silnik = silnik
+
+            self.populate_table(silnik.trade_history[::-1])
+            execution_time = time.perf_counter() - start_time
+            self.populate_summary(silnik, execution_time)
+
+        except Exception as e:
+            QMessageBox.critical(self.window, "Błąd Bota", f"Błąd w obliczeniach:\n{str(e)}")
+            import traceback
+            traceback.print_exc()
+
+def main():
+    app = QApplication(sys.argv)
+    
+    # --- GLOBALNY STYL APLIKACJI (CIEMNOSZARY MOTYW + WIĘKSZA CZCIONKA) ---
+    # --- GLOBALNY STYL APLIKACJI (MODERN DARK THEME PREMIUM) ---
+    app.setStyleSheet("""
+        /* Tło główne i globalna czcionka */
+        QLabel#sectionHeader {
+            color: #3b82f6; /* Jasny, "neonowy" niebieski by mocno kontrastował z tłem */
+            font-size: 18px;
+            font-weight: 900;
+            padding-top: 30px; /* Duży odstęp od poprzedniej sekcji */
+            padding-bottom: 10px;
+            letter-spacing: 1px;
+        }
+        QWidget { 
+            background-color: #121215; 
+            color: #d1d5db; 
+            font-family: 'Segoe UI', Arial, sans-serif;
+            font-size: 14px; 
+        }
+
+        /* Nowoczesne Zakładki (Tabs) */
+        QTabWidget::pane { 
+            border: 1px solid #2b2b36; 
+            border-radius: 8px; 
+            background-color: #1a1a21;
+        }
+        QTabBar::tab { 
+            background-color: #121215; 
+            color: #9ca3af; 
+            padding: 12px 24px; 
+            font-weight: 600;
+            border-top-left-radius: 8px; 
+            border-top-right-radius: 8px;
+            border: 1px solid transparent;
+            margin-right: 4px;
+        }
+        QTabBar::tab:hover {
+            color: #ffffff;
+            background-color: #1a1a21;
+        }
+        QTabBar::tab:selected { 
+            background-color: #1a1a21; 
+            color: #2962ff; /* Kolor główny z TradingView */
+            border: 1px solid #2b2b36;
+            border-bottom-color: #1a1a21; /* Zlewa się z tłem poniżej */
+        }
+
+        /* Pola tekstowe i inputy */
+        QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { 
+            background-color: #22222b; 
+            color: #ffffff; 
+            border: 1px solid #373745; 
+            border-radius: 6px; 
+            padding: 8px 12px; 
+            min-height: 20px;
+            selection-background-color: #2962ff;
+        }
+        QLineEdit:focus, QComboBox:focus { 
+            border: 1px solid #2962ff; /* Efekt "Glow" po kliknięciu */
+            background-color: #262633;
+        }
+        QComboBox::drop-down {
+            border: none;
+        }
+
+        /* Przyciski */
+        QPushButton { 
+            background-color: #2962ff; 
+            color: #ffffff; 
+            border: none; 
+            border-radius: 6px; 
+            padding: 12px 20px; 
+            font-weight: bold; 
+            font-size: 15px;
+        }
+        QPushButton:hover { background-color: #1e4bd8; }
+        QPushButton:pressed { background-color: #1538a6; }
+
+        /* Tabele - czysto i czytelnie */
+        QTableWidget { 
+            background-color: #1a1a21; 
+            alternate-background-color: #1e1e26;
+            color: #e5e7eb; 
+            gridline-color: #2b2b36; 
+            border: 1px solid #2b2b36; 
+            border-radius: 8px;
+        }
+        QHeaderView::section { 
+            background-color: #22222b; 
+            color: #9ca3af; 
+            border: none; 
+            border-right: 1px solid #2b2b36;
+            border-bottom: 1px solid #2b2b36;
+            padding: 12px; 
+            font-weight: bold; 
+            text-transform: uppercase;
+        }
+
+        /* Smukły Scrollbar (Zabija stary, windowsowy suwak) */
+        QScrollBar:vertical {
+            border: none;
+            background: #121215;
+            width: 12px;
+            margin: 0px 0px 0px 0px;
+        }
+        QScrollBar::handle:vertical {
+            background: #373745;
+            min-height: 30px;
+            border-radius: 6px;
+        }
+        QScrollBar::handle:vertical:hover {
+            background: #4b4b5e;
+        }
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+            border: none;
+            background: none;
+            height: 0px;
+        }
+        
+        /* Czyste Checkboxy */
+        QCheckBox {
+            spacing: 8px;
+            font-size: 14px;
+        }
+        QCheckBox::indicator {
+            width: 18px;
+            height: 18px;
+            border: 1px solid #373745;
+            border-radius: 4px;
+            background-color: #22222b;
+        }
+        QCheckBox::indicator:checked {
+            background-color: #2962ff;
+            border-color: #2962ff;
+        }
+    """)
+    
+    bot_app = BacktesterApp()
+    bot_app.window.showMaximized()
+    
+    sys.exit(app.exec())
+
+if __name__ == "__main__":
+    main()

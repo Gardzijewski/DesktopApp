@@ -74,7 +74,7 @@ class Backtester:
         self.main_trade_id = None
         self.second_trade_id = None
 
-    def _log_trade(self, t_id, t_type, signal, date_obj, price, qty, profit=None):
+    def _log_trade(self, t_id, t_type, signal, date_obj, price, qty, open_price, close_price, high_price, low_price, profit=None):
         """Zapisuje transakcje w 100% z nazewnictwem TradingView z flagą Shredder Bar"""
         
         # Pancerne sprawdzenie, czy w momencie zapisu trwa żółta świeca
@@ -88,7 +88,11 @@ class Backtester:
             "price": price,
             "qty": qty,
             "profit": profit,
-            "is_yellow": is_shredded  # <-- DODANE
+            "is_yellow": is_shredded,
+            "open_price":open_price,
+            "close_price":close_price,
+            "high_price":high_price,
+            "low_price":low_price
         })
 
     def backtest(self):
@@ -202,7 +206,7 @@ class Backtester:
                             # TV LOG
                             self.global_trade_id += 1
                             self.main_trade_id = self.global_trade_id
-                            self._log_trade(self.main_trade_id, "Otwarcie pozycji długiej", "Główne Kupno", actual_id, buyEntry, self.actual_qty)
+                            self._log_trade(t_id=self.main_trade_id,t_type="Otwarcie pozycji długiej",signal="Główne Kupno", date_obj=actual_id, price=buyEntry, qty=self.actual_qty,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                         
                         # otwierania shorta
                         elif low_price <= sellEntry and not self.already_opened_this_channel:
@@ -219,7 +223,7 @@ class Backtester:
                             # TV LOG
                             self.global_trade_id += 1
                             self.main_trade_id = self.global_trade_id
-                            self._log_trade(self.main_trade_id, "Otwarcie pozycji krótkiej", "Główne Sprzedaż", actual_id, sellEntry, self.actual_qty)
+                            self._log_trade(t_id=self.main_trade_id, t_type="Otwarcie pozycji krótkiej", signal="Główne Sprzedaż",date_obj=actual_id, price=sellEntry,qty=self.actual_qty,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
 
             # === ZAMYKANIE EOD (KONIEC DNIA) ===
             if self.transaction_status != 0:
@@ -240,12 +244,12 @@ class Backtester:
                     if self.transaction_status in [1, 2]:
                         won_amount = (close_price - self.actual_entry) * self.actual_qty
                         self.net_profit += won_amount
-                        self._log_trade(self.main_trade_id, "Zamknięcie pozycji długiej", close_reason, actual_id, close_price, self.actual_qty, won_amount)
+                        self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji długiej", signal=close_reason, date_obj=actual_id, price=close_price, qty=self.actual_qty, profit=won_amount,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                         
                     elif self.transaction_status in [-1, -2]:
                         won_amount = (self.actual_entry - close_price) * self.actual_qty
                         self.net_profit += won_amount
-                        self._log_trade(self.main_trade_id, "Zamknięcie pozycji krótkiej", close_reason, actual_id, close_price, self.actual_qty, won_amount)
+                        self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji krótkiej", signal=close_reason, date_obj=actual_id, price=close_price, qty=self.actual_qty, profit=won_amount,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                         
                     if won_amount > 0:
                         self.eod_wins += 1
@@ -258,11 +262,11 @@ class Backtester:
                         if self.transaction_status == 2:
                             won_amount_2 = (close_price - self.actual_entry_2) * self.actual_qty_2
                             self.net_profit += won_amount_2
-                            self._log_trade(self.second_trade_id, "Zamknięcie pozycji długiej", close_reason, actual_id, close_price, self.actual_qty_2, won_amount_2)
+                            self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji długiej", signal=close_reason, date_obj=actual_id, price=close_price, qty=self.actual_qty_2, profit=won_amount_2,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                         else:
                             won_amount_2 = (self.actual_entry_2 - close_price) * self.actual_qty_2
                             self.net_profit += won_amount_2
-                            self._log_trade(self.second_trade_id, "Zamknięcie pozycji krótkiej", close_reason, actual_id, close_price, self.actual_qty_2, won_amount_2)
+                            self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji krótkiej", signal=close_reason, date_obj=actual_id, price=close_price, qty=self.actual_qty_2, profit=won_amount_2,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                     
                     self.transaction_status = 0
                     self.trade_was_shredded = False
@@ -289,7 +293,7 @@ class Backtester:
                         # TV LOG
                         self.global_trade_id += 1
                         self.second_trade_id = self.global_trade_id
-                        self._log_trade(self.second_trade_id, "Otwarcie pozycji długiej", "Drugie Kupno", actual_id, secondBuyEntry, self.actual_qty_2)
+                        self._log_trade(t_id=self.second_trade_id, t_type="Otwarcie pozycji długiej", signal="Drugie Kupno", date_obj=actual_id, price=secondBuyEntry, qty=self.actual_qty_2,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                 
                 # 2. ZAMYKANIE NA TAKE PROFIT (LONG)
                 if high_price >= self.actual_tp:
@@ -304,7 +308,7 @@ class Backtester:
                         self.main_wins += 1
                         
                     self.net_profit += won_amount_1
-                    self._log_trade(self.main_trade_id, "Zamknięcie pozycji długiej", "Zamknij Kupno", actual_id, self.actual_tp, self.actual_qty, won_amount_1)
+                    self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji długiej", signal="Zamknij Kupno", date_obj=actual_id, price=self.actual_tp, qty=self.actual_qty, profit=won_amount_1,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                     
                     if self.transaction_status == 2:
                         won_amount_2 = (self.actual_tp - self.actual_entry_2) * self.actual_qty_2
@@ -315,7 +319,7 @@ class Backtester:
                             self.double_wins += 1
                             
                         self.net_profit += won_amount_2
-                        self._log_trade(self.second_trade_id, "Zamknięcie pozycji długiej", "Zamknij Kupno", actual_id, self.actual_tp, self.actual_qty_2, won_amount_2)
+                        self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji długiej", signal="Zamknij Kupno", date_obj=actual_id, price=self.actual_tp, qty=self.actual_qty_2, profit=won_amount_2,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                         
                     if is_fake_win:
                         self.actual_losestreak += 1
@@ -332,13 +336,13 @@ class Backtester:
                     won_amount_1 = (self.actual_sl - self.actual_entry) * self.actual_qty
                     self.net_profit += won_amount_1
                     self.main_loses += 1
-                    self._log_trade(self.main_trade_id, "Zamknięcie pozycji długiej", "Zamknij Kupno", actual_id, self.actual_sl, self.actual_qty, won_amount_1)
+                    self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji długiej", signal="Zamknij Kupno", date_obj=actual_id, price=self.actual_sl, qty=self.actual_qty, profit=won_amount_1,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                     
                     if self.transaction_status == 2:
                         won_amount_2 = (self.actual_sl - self.actual_entry_2) * self.actual_qty_2
                         self.net_profit += won_amount_2
                         self.double_loses += 1
-                        self._log_trade(self.second_trade_id, "Zamknięcie pozycji długiej", "Zamknij Kupno", actual_id, self.actual_sl, self.actual_qty_2, won_amount_2)
+                        self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji długiej", signal="Zamknij Kupno", date_obj=actual_id, price=self.actual_sl, qty=self.actual_qty_2, profit=won_amount_2,)
                         
                     self.actual_losestreak += 1
                     self.trade_was_shredded = False
@@ -362,7 +366,7 @@ class Backtester:
                         # TV LOG
                         self.global_trade_id += 1
                         self.second_trade_id = self.global_trade_id
-                        self._log_trade(self.second_trade_id, "Otwarcie pozycji krótkiej", "Druga Sprzedaż", actual_id, secondSellEntry, self.actual_qty_2)
+                        self._log_trade(t_id=self.second_trade_id, t_type="Otwarcie pozycji krótkiej", signal="Druga Sprzedaż", date_obj=actual_id, price=secondSellEntry, qty=self.actual_qty_2,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
 
                 # 2. ZAMYKANIE NA TAKE PROFIT (SHORT)
                 if low_price <= self.actual_tp:
@@ -377,7 +381,7 @@ class Backtester:
                         self.main_wins += 1
                         
                     self.net_profit += won_amount_1
-                    self._log_trade(self.main_trade_id, "Zamknięcie pozycji krótkiej", "Zamknij Sprzedaż", actual_id, self.actual_tp, self.actual_qty, won_amount_1)
+                    self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji krótkiej", signal="Zamknij Sprzedaż", date_obj=actual_id, price=self.actual_tp, qty=self.actual_qty, profit=won_amount_1,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                     
                     if self.transaction_status == -2:
                         won_amount_2 = (self.actual_entry_2 - self.actual_tp) * self.actual_qty_2
@@ -388,7 +392,7 @@ class Backtester:
                             self.double_wins += 1
                             
                         self.net_profit += won_amount_2
-                        self._log_trade(self.second_trade_id, "Zamknięcie pozycji krótkiej", "Zamknij Sprzedaż", actual_id, self.actual_tp, self.actual_qty_2, won_amount_2)
+                        self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji krótkiej", signal="Zamknij Sprzedaż", date_obj=actual_id, price=self.actual_tp, qty=self.actual_qty_2, profit=won_amount_2,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                         
                     if is_fake_win:
                         self.actual_losestreak += 1
@@ -405,13 +409,13 @@ class Backtester:
                     won_amount_1 = (self.actual_entry - self.actual_sl) * self.actual_qty
                     self.net_profit += won_amount_1
                     self.main_loses += 1
-                    self._log_trade(self.main_trade_id, "Zamknięcie pozycji krótkiej", "Zamknij Sprzedaż", actual_id, self.actual_sl, self.actual_qty, won_amount_1)
+                    self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji krótkiej", signal="Zamknij Sprzedaż", date_obj=actual_id, price=self.actual_sl, qty=self.actual_qty, profit=won_amount_1,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                     
                     if self.transaction_status == -2:
                         won_amount_2 = (self.actual_entry_2 - self.actual_sl) * self.actual_qty_2
                         self.net_profit += won_amount_2
                         self.double_loses += 1
-                        self._log_trade(self.second_trade_id, "Zamknięcie pozycji krótkiej", "Zamknij Sprzedaż", actual_id, self.actual_sl, self.actual_qty_2, won_amount_2)
+                        self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji krótkiej", signal="Zamknij Sprzedaż", date_obj=actual_id, price=self.actual_sl, qty=self.actual_qty_2, profit=won_amount_2,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                         
                     self.actual_losestreak += 1
                     self.trade_was_shredded = False
