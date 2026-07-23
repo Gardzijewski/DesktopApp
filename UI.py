@@ -150,19 +150,20 @@ class BacktesterApp:
 
         self.window.combo_timeframe = QComboBox()
         self.window.combo_timeframe.addItems(["15m", "30m", "1H", "4H"])
+        self.window.combo_timeframe.setCurrentText("1H")
         form_layout.addRow("Interwał (Timeframe):", self.window.combo_timeframe)
 
         self.window.input_symbol = QLineEdit("US100")
         form_layout.addRow("Symbol rynkowy:", self.window.input_symbol)
 
         self.window.combo_candle_count = QComboBox()
-        self.window.combo_candle_count.addItems(["1 świeca", "2 świece", "3 świece", "4 świece", "5 świece", "6 świece"])
+        self.window.combo_candle_count.addItems(["1 świeca", "2 świece", "3 świece", "4 świece", "5 świec", "6 świec"])
         form_layout.addRow("Liczba świec do kanału:", self.window.combo_candle_count)
 
         self.window.chk_use_body = QCheckBox("Użyj korpusu świecy do kanału (zamiast knotów)")
         form_layout.addRow(self.window.chk_use_body)
 
-        self.window.input_start_hour = QLineEdit("14")
+        self.window.input_start_hour = QLineEdit("8")
         form_layout.addRow("Godzina startu strategii:", self.window.input_start_hour)
 
         self.window.input_start_minute = QLineEdit("0")
@@ -347,6 +348,7 @@ class BacktesterApp:
         self.tv_mismatch_table.setHorizontalHeaderLabels(["TV Sygnał", "Data", "Cena", "Ilość", "Zysk ($)"])
         self.tv_mismatch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.tv_mismatch_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.tv_mismatch_table.verticalHeader().setVisible(False)
         
         # Tabela 2: Bot Python
         self.bot_mismatch_table = QTableWidget()
@@ -354,6 +356,7 @@ class BacktesterApp:
         self.bot_mismatch_table.setHorizontalHeaderLabels(["Bot Sygnał", "Data", "Cena", "Ilość", "Zysk ($)"])
         self.bot_mismatch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.bot_mismatch_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.bot_mismatch_table.verticalHeader().setVisible(False)
 
         tables_layout.addWidget(self.tv_mismatch_table)
         tables_layout.addWidget(self.bot_mismatch_table)

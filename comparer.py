@@ -83,8 +83,11 @@ class Comparer:
         file = pd.read_csv(file_name, sep=',', encoding="UTF-8")
         
         # 1. Pancerne szukanie nagłówków kolumn niezależnie od waluty i języka z TV
-        zysk_col = next((col for col in file.columns if "Zysk" in col or "Profit" in col), None)
-        cena_col = next((col for col in file.columns if "Cena" in col or "Price" in col), "Cena USD")
+        # Używamy .lower(), aby ignorować wielkość liter. 
+        # Szukamy "zysk", "profit" lub "pnl netto" (celowo unikając kolumny "Skumulowany PnL")
+        zysk_col = next((col for col in file.columns if any(keyword in col.lower() for keyword in ["zysk", "profit", "pnl netto"])), None)
+        cena_col = next((col for col in file.columns if "cena" in col.lower() or "price" in col.lower()), "Cena USD")
+        wielkosc_col = next((col for col in file.columns if any(k in col.lower() for k in ["wielkość (ilość)", "contracts", "qty"])), "Wielkość (ilość)")
         
         # 2. Czyszczenie wartości zysku (zamiana przecinków na kropki, usuwanie spacji i liter walut)
         zysk_series = pd.Series([None]*len(file))
@@ -104,8 +107,8 @@ class Comparer:
                 "Data i godzina" : formatted_dates,
                 "Sygnał" : file["Sygnał"],
                 "Cena" : file[cena_col],
-                "Wielkosc ilosc" : file["Wielkość (ilość)"],
-                "Zysk USD": zysk_series # Nazwa klucza "Zysk USD" zostaje, bo reszta logiki z niej korzysta
+                "Wielkosc ilosc" : file[wielkosc_col],
+                "Zysk USD": zysk_series # Nazwa wewnętrzna klucza zostaje, reszta logiki jest na niej oparta
             }
         )
         
