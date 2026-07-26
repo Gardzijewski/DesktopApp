@@ -1,4 +1,38 @@
 import pandas as pd
+from numba import njit
+import os
+
+os.environ['NUMBA_DISABLE_JIT'] = '1'
+
+@njit
+def faster_loop(data,start_hour, start_minute, entry_amount, sl, tp):
+    wins = 0
+    loses = 0
+    tota_ltrades = 0
+    net_profit = 0
+    for i in range(len(data)):
+        minute = data[i, 0]
+        hour = data[i, 1]
+        day = data[i, 2]
+        month = data[i, 3]
+        year = data[i, 4]
+        channel_bot = data[i, 5]
+        channel_top = data[i, 6]
+        open = data[i, 7]
+        close = data[i, 8]
+        high = data[i, 9]
+        low = data[i, 10]
+        just_opened_long = False
+        just_opened_short = False
+
+        if hour == start_hour and minute == start_minute:
+            already_opened_this_channel = False
+            second_opened_this_channel = False
+        
+        in_time_range = actual_id >= self.limit_time
+    wins = wins/tota_ltrades 
+    return net_profit, tota_ltrades
+
 
 class FastBacktester:
     def __init__(self, df_candles, settings:dict):
@@ -102,6 +136,14 @@ class FastBacktester:
             
         self.df["Channel_Top"] = self.df["Channel_Top"].ffill(limit=time_limit)
         self.df["Channel_Bottom"] = self.df["Channel_Bottom"].ffill(limit=time_limit) 
+        self.df['Minute'] = self.df.index.Minute
+        self.df['Hour'] = self.df.index.Hour
+        self.df['Day'] = self.df.index.Day
+        self.df['Month'] = self.df.index.Month
+        self.df['Year'] = self.df.index.Year
+
+        
+        core = self.df_candles[['Minute','Hour','Day','Month','Year','Channel_Top' , 'Channel_Bottom' , 'Open' , 'Close' , 'High' , 'Low' ]].to_numpy()
 
         if self.use_days_limit:
             self.limit_time = self.df.index.max() - pd.Timedelta(days=self.days_back)
@@ -367,9 +409,40 @@ class FastBacktester:
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                     self.transaction_status = 0
 
-    def get_resutls(self):
+    def get_results(self):
         total_wins = self.main_wins + self.double_wins
         total_trades = total_wins + self.main_loses + self.double_loses
         win_rate = (total_wins / max(1, total_trades)) * 100
 
-        return win_rate, self.net_profit
+        #drawdown, ilosc pipsow zarobionych na transakcje
+        return win_rate, self.net_profit, total_trades
+
+
+if __name__ == "__main__":
+    print("Rozpoczynam testy izolowane...")
+    import numpy as np
+    
+    # 1. Tworzymy sztucznego DataFrame'a udającego dane z giełdy
+    dates = pd.date_range("2023-01-01", periods=10, freq="1H")
+    mock_df = pd.DataFrame({
+        "Open": np.random.rand(10),
+        "Close": np.random.rand(10),
+        "High": np.random.rand(10),
+        "Low": np.random.rand(10),
+        "Channel_Top": np.random.rand(10),
+        "Channel_Bottom": np.random.rand(10)
+    }, index=dates)
+    
+    # 2. Tworzymy sztuczny słownik z ustawieniami
+    mock_settings = {
+        "start_hour": 8, 
+        "start_minute": 0
+    }
+    
+    # 3. WYWOŁANIE FUNKCJI - To tutaj Numba budzi się do życia!
+    try:
+        faster_loop(mock_df, mock_settings)
+        print("✅ Sukces! Funkcja wykonała się bez błędów.")
+    except Exception as e:
+        print("❌ Wykryto błąd!")
+        print(e)
