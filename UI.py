@@ -14,6 +14,48 @@ from comparer import Comparer
 from settings_parser import get_settings
 from data_fetcher import CapitalConnector
 from backtester import Backtester
+# --- NOWE IMPORTY DO DODANIA ---
+from PySide6.QtCore import QThread, Signal
+from optimizer import StrategyOptimizer
+from PySide6.QtWidgets import QProgressBar # upewnij się, że masz to w importach QtWidgets
+
+# --- KLASA WĄTKU (Wklej to pod importami, a nad klasą BacktesterApp) ---
+class OptimizerWorker(QThread):
+    progress_update = Signal(int)
+    optimization_finished = Signal(list)
+    error_occurred = Signal(str)
+
+    def __init__(self, df_candles, base_settings, opt_params, min_trades, n_trials):
+        super().__init__()
+        self.df_candles = df_candles
+        self.base_settings = base_settings
+        self.opt_params = opt_params
+        self.min_trades = min_trades
+        self.n_trials = n_trials
+
+    def run(self):
+        try:
+            # Tworzymy instancję optymalizatora
+            opt = StrategyOptimizer(
+                df_candles=self.df_candles,
+                base_settings=self.base_settings,
+                opt_params=self.opt_params,
+                min_trades=self.min_trades,
+                n_trials=self.n_trials
+            )
+            
+            # Callback wysyłający ping do GUI z obecnym postępem
+            def prog_callback(current_trial):
+                self.progress_update.emit(current_trial)
+
+            results = opt.run_optimization(progress_callback=prog_callback)
+            
+            # Wysyłamy gotowe wyniki do GUI
+            self.optimization_finished.emit(results)
+            
+        except Exception as e:
+            import traceback
+            self.error_occurred.emit(str(e) + "\n" + traceback.format_exc())
 
 class BacktesterApp:
     def __init__(self):
@@ -29,15 +71,17 @@ class BacktesterApp:
         """)
         self.window.setCentralWidget(self.tabs)
 
-        # 3 glowne panele
+        # 4 glowne panele
         self.main_left_panel = QFrame()
         self.main_center_panel = QFrame()
         self.main_right_panel = QFrame()
+        self.main_opt_panel = QFrame() # NOWY PANEL OPTYMALIZATORA
 
         # kazdy panel to 1 zakladka
         self.tabs.addTab(self.main_left_panel, "⚙️ Ustawienia Strategii")
         self.tabs.addTab(self.main_center_panel, "📊 Wyniki Bota")
         self.tabs.addTab(self.main_right_panel, "🔍 Porównywarka TV")
+        self.tabs.addTab(self.main_opt_panel, "🤖 Optymalizator AI") # NOWA ZAKŁADKA
 
         self.connector = None
 
@@ -45,8 +89,202 @@ class BacktesterApp:
         self.setup_left_panel()  
         self.setup_tables()
         self.setup_comparer_ui()
+        self.setup_optimizer_tab() # INICJALIZACJA NOWEGO UI
         
         self.window.btn_start.clicked.connect(self.run_backtest)
+
+    # ==========================================
+    # MODUŁ OPTYMALIZATORA AI (ETAP 4)
+    # ==========================================
+    def setup_optimizer_tab(self):
+        """Buduje UI dla zakładki Optymalizatora"""
+        layout = QVBoxLayout(self.main_opt_panel)
+        layout.setSpacing(15)
+        
+        # --- SEKCJA GŁÓWNA USTAWIEŃ ---
+        top_layout = QHBoxLayout()
+        
+        form_layout = QFormLayout()
+        
+        self.input_n_trials = QLineEdit("1000")
+        form_layout.addRow("Liczba prób (iteracji):", self.input_n_trials)
+        
+        self.input_min_trades = QLineEdit("50")
+        form_layout.addRow("Min. liczba transakcji (Anti-Overfitting):", self.input_min_trades)
+        
+        top_layout.addLayout(form_layout)
+        top_layout.addStretch()
+        layout.addLayout(top_layout)
+        
+        # --- SEKCJA PARAMETRÓW DO OPTYMALIZACJI ---
+        lbl = QLabel("Wybierz parametry do optymalizacji (Min / Max / Krok):")
+        lbl.setObjectName("sectionHeader")
+        layout.addWidget(lbl)
+        
+        # Słownik przechowujący referencje do pól UI
+        self.opt_ui_elements = {}
+        
+        def add_opt_row(label, param_key, def_min, def_max, def_step):
+            row_layout = QHBoxLayout()
+            chk = QCheckBox(label)
+            inp_min = QLineEdit(def_min)
+            inp_max = QLineEdit(def_max)
+            inp_step = QLineEdit(def_step)
+            
+            inp_min.setFixedWidth(60)
+            inp_max.setFixedWidth(60)
+            inp_step.setFixedWidth(60)
+            
+            row_layout.addWidget(chk)
+            row_layout.addWidget(QLabel("Min:"))
+            row_layout.addWidget(inp_min)
+            row_layout.addWidget(QLabel("Max:"))
+            row_layout.addWidget(inp_max)
+            row_layout.addWidget(QLabel("Krok:"))
+            row_layout.addWidget(inp_step)
+            row_layout.addStretch()
+            
+            layout.addLayout(row_layout)
+            self.opt_ui_elements[param_key] = (chk, inp_min, inp_max, inp_step)
+        
+        # Przykładowe parametry (możesz dopisać więcej kopiując funkcję)
+        add_opt_row("Take Profit (%)", "take_profit", "20", "200", "10")
+        add_opt_row("Stop Loss (%)", "stop_loss", "20", "200", "10")
+        add_opt_row("Dystans 1-szej poz. (%)", "first_trade_percent", "0", "50", "5")
+        add_opt_row("Mnożnik po 1 stracie", "multiplier_1", "1", "4", "1")
+        
+        # --- PASEK POSTĘPU I PRZYCISK ---
+        self.opt_progress = QProgressBar()
+        self.opt_progress.setValue(0)
+        self.opt_progress.setTextVisible(True)
+        layout.addWidget(self.opt_progress)
+        
+        self.btn_start_opt = QPushButton("🤖 URUCHOM SZTUCZNĄ INTELIGENCJĘ")
+        self.btn_start_opt.setStyleSheet("background-color: #7b1fa2; font-size: 16px;")
+        self.btn_start_opt.clicked.connect(self.start_optimization)
+        layout.addWidget(self.btn_start_opt)
+        
+        # --- TABELA WYNIKÓW ---
+        self.opt_results_table = QTableWidget()
+        self.opt_results_table.setColumnCount(4)
+        self.opt_results_table.setHorizontalHeaderLabels(["Zysk Netto ($)", "Win Rate (%)", "Ilość Transakcji", "Najlepsze Parametry"])
+        self.opt_results_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.opt_results_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.opt_results_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.opt_results_table.verticalHeader().setVisible(False)
+        layout.addWidget(self.opt_results_table)
+
+    def start_optimization(self):
+        """Zbiera dane z UI i odpala wątek Optuny"""
+        # 1. Zbieranie bazy (musimy mieć połączonego connectora)
+        if not hasattr(self, 'connector') or self.connector is None:
+            # Szybka autoryzacja z lewego panelu, jeśli użytkownik nie odpalał zwykłego bota
+            email = self.input_email.text().strip()
+            api_key = self.input_api_key.text().strip()
+            password = self.input_password.text().strip()
+            if not email or not api_key:
+                QMessageBox.warning(self.window, "Błąd", "Wypełnij dane API w 'Ustawienia Strategii'!")
+                return
+            self.connector = CapitalConnector(api_key, password, email)
+            
+        try:
+            base_settings = get_settings(self.window)
+            n_trials = int(self.input_n_trials.text())
+            min_trades = int(self.input_min_trades.text())
+        except ValueError:
+            QMessageBox.critical(self.window, "Błąd", "Błędne wartości w polach głównych optymalizatora!")
+            return
+
+        # 2. Tworzenie słownika optymalizacyjnego
+        opt_params = {}
+        for key, (chk, i_min, i_max, i_step) in self.opt_ui_elements.items():
+            if chk.isChecked():
+                try:
+                    # Rzutujemy na int lub float w zależności od stepu (Optuna tego wymaga)
+                    step_val = float(i_step.text()) if '.' in i_step.text() else int(i_step.text())
+                    min_val = float(i_min.text()) if isinstance(step_val, float) else int(i_min.text())
+                    max_val = float(i_max.text()) if isinstance(step_val, float) else int(i_max.text())
+                    
+                    opt_params[key] = {"min": min_val, "max": max_val, "step": step_val}
+                except ValueError:
+                    QMessageBox.warning(self.window, "Błąd", f"Błędne wartości Min/Max/Krok dla parametru {key}")
+                    return
+                    
+        if not opt_params:
+            QMessageBox.warning(self.window, "Błąd", "Zaznacz przynajmniej jeden parametr do optymalizacji!")
+            return
+
+        # 3. Pobieranie danych
+        self.btn_start_opt.setText("⏳ Pobieranie danych z API...")
+        self.btn_start_opt.setEnabled(False)
+        self.opt_progress.setMaximum(n_trials)
+        self.opt_progress.setValue(0)
+        self.opt_results_table.setRowCount(0)
+        QApplication.processEvents() # Odświeżenie UI
+        
+        try:
+            df_candles = self.connector.fetch_candles(
+                symbol=base_settings['symbol'], 
+                timeframe=base_settings['timeframe'], 
+                days_back=base_settings['days_back']
+            )
+        except Exception as e:
+            QMessageBox.critical(self.window, "Błąd", f"Błąd pobierania danych: {e}")
+            self.btn_start_opt.setText("🤖 URUCHOM SZTUCZNĄ INTELIGENCJĘ")
+            self.btn_start_opt.setEnabled(True)
+            return
+
+        # 4. Odpalenie Wątku w tle (Zabezpieczenie UI przed Freezem)
+        self.btn_start_opt.setText("🔥 Optymalizacja w toku... (Zajmij procesorowi chwilę)")
+        
+        self.opt_thread = OptimizerWorker(df_candles, base_settings, opt_params, min_trades, n_trials)
+        self.opt_thread.progress_update.connect(self.update_opt_progress)
+        self.opt_thread.optimization_finished.connect(self.on_optimization_finished)
+        self.opt_thread.error_occurred.connect(self.on_optimization_error)
+        
+        self.opt_thread.start()
+
+    def update_opt_progress(self, current_trial):
+        """Aktualizuje pasek postępu (wywoływane przez QThread)"""
+        self.opt_progress.setValue(current_trial)
+
+    def on_optimization_error(self, err_msg):
+        """Obsługa błędu krytycznego z wątku Optuny"""
+        QMessageBox.critical(self.window, "Błąd Optymalizacji", f"Błąd JIT/Optuny:\n{err_msg}")
+        self.btn_start_opt.setText("🤖 URUCHOM SZTUCZNĄ INTELIGENCJĘ")
+        self.btn_start_opt.setEnabled(True)
+
+    def on_optimization_finished(self, results):
+        """Wyświetla TOP 10 po zakończeniu pracy QThread"""
+        self.btn_start_opt.setText("🤖 URUCHOM SZTUCZNĄ INTELIGENCJĘ")
+        self.btn_start_opt.setEnabled(True)
+        self.opt_progress.setValue(self.opt_progress.maximum())
+        
+        if not results:
+            QMessageBox.information(self.window, "Koniec", "Żadna konfiguracja nie przebiła minimalnego progu transakcji.")
+            return
+            
+        self.opt_results_table.setRowCount(len(results))
+        for row, res in enumerate(results):
+            # Formatowanie zysku
+            item_profit = QTableWidgetItem(f"{res['profit']:.2f} $")
+            item_profit.setForeground(QColor(0, 255, 0) if res['profit'] > 0 else QColor(255, 0, 0))
+            
+            # Formatowanie reszty
+            item_wr = QTableWidgetItem(f"{res['win_rate']:.2f} %")
+            item_trades = QTableWidgetItem(str(res['trades']))
+            
+            # Parametry jako czytelny string
+            params_str = ", ".join([f"{k}: {v}" for k, v in res['params'].items()])
+            item_params = QTableWidgetItem(params_str)
+            
+            # Wstawienie do tabeli
+            self.opt_results_table.setItem(row, 0, item_profit)
+            self.opt_results_table.setItem(row, 1, item_wr)
+            self.opt_results_table.setItem(row, 2, item_trades)
+            self.opt_results_table.setItem(row, 3, item_params)
+            
+        QMessageBox.information(self.window, "Sukces!", "Optymalizacja zakończona! Wyniki w tabeli.")
 
     def get_app_dir(self):
         """Tworzy i zwraca ukryty systemowy folder aplikacji"""

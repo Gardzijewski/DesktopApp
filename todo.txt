@@ -1,0 +1,3 @@
+-trzeba zrobic, by ta wyszukiwarka przeszukiwala rynek na innych danych niz normalna
+-trzeba zrobic wszystkie parametry
+-trzeba ustalic kryteria oceniajace strategie

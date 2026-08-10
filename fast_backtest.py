@@ -45,8 +45,8 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
         day = data[i, 2]
         month = data[i, 3]
         year = data[i, 4]
-        channel_bot = data[i, 5]
-        channel_top = data[i, 6]
+        channel_top = data[i, 5]
+        channel_bot = data[i, 6]
         open_price = data[i, 7]
         close_price = data[i, 8]
         high_price = data[i, 9]
@@ -91,6 +91,10 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
                         multiplier = multiplier_1
                     
                     lot_size = entry_amount * multiplier
+
+                    if not already_opened_this_channel:
+                        if high_price >= buyEntry and low_price <= sellEntry:
+                            trade_was_shredded = True
 
                     # otwieranie longa
                     if high_price >= buyEntry and not already_opened_this_channel:
