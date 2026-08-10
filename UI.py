@@ -19,7 +19,6 @@ from PySide6.QtCore import QThread, Signal
 from optimizer import StrategyOptimizer
 from PySide6.QtWidgets import QProgressBar # upewnij się, że masz to w importach QtWidgets
 
-# --- KLASA WĄTKU (Wklej to pod importami, a nad klasą BacktesterApp) ---
 class OptimizerWorker(QThread):
     progress_update = Signal(int)
     optimization_finished = Signal(list)
@@ -35,22 +34,47 @@ class OptimizerWorker(QThread):
 
     def run(self):
         try:
-            # Tworzymy instancję optymalizatora
+            # 1. PODZIAŁ DANYCH: 70% Trening (In-Sample) / 30% Test (Out-of-Sample)
+            total_rows = len(self.df_candles)
+            split_idx = int(total_rows * 0.7)
+            
+            df_candles_is = self.df_candles.iloc[:split_idx].copy()
+            df_candles_oos = self.df_candles.iloc[split_idx:].copy()
+
+            # 2. TRENOWANIE SZTUCZNEJ INTELIGENCJI NA 70% DANYCH
             opt = StrategyOptimizer(
-                df_candles=self.df_candles,
+                df_candles=df_candles_is,
                 base_settings=self.base_settings,
                 opt_params=self.opt_params,
                 min_trades=self.min_trades,
                 n_trials=self.n_trials
             )
             
-            # Callback wysyłający ping do GUI z obecnym postępem
             def prog_callback(current_trial):
                 self.progress_update.emit(current_trial)
 
+            # Optuna zwraca TOP 10 najlepszych strategii (wytrenowanych na In-Sample)
             results = opt.run_optimization(progress_callback=prog_callback)
             
-            # Wysyłamy gotowe wyniki do GUI
+            # 3. WALIDACJA NA UKRYTYCH DANYCH (OOS) - 30%
+            from fast_backtest import FastBacktester  # Importujemy silnik JIT
+            
+            for res in results:
+                # Kopiujemy ustawienia bazowe i podmieniamy tylko te parametry, które wygrały
+                test_settings = self.base_settings.copy()
+                test_settings.update(res['params'])
+                
+                # Odpalamy szybki silnik na danych ukrytych (OOS)
+                tester = FastBacktester(df_candles_oos, test_settings)
+                tester.backtest()
+                oos_win_rate, oos_net_profit, oos_total_trades = tester.get_results()
+                
+                # Dopisujemy brutalną prawdę do wyników
+                res['profit_oos'] = oos_net_profit
+                res['win_rate_oos'] = oos_win_rate
+                res['trades_oos'] = oos_total_trades
+            
+            # 4. WYSŁANIE GOTOWYCH DANYCH DO TABELI UI
             self.optimization_finished.emit(results)
             
         except Exception as e:
@@ -96,20 +120,31 @@ class BacktesterApp:
     # ==========================================
     # MODUŁ OPTYMALIZATORA AI (ETAP 4)
     # ==========================================
+    # ==========================================
+    # MODUŁ OPTYMALIZATORA AI (ETAP 4)
+    # ==========================================
     def setup_optimizer_tab(self):
-        """Buduje UI dla zakładki Optymalizatora"""
-        layout = QVBoxLayout(self.main_opt_panel)
+        """Buduje UI dla zakładki Optymalizatora ze scrollem"""
+        main_layout = QVBoxLayout(self.main_opt_panel)
+        main_layout.setSpacing(10)
+        
+        # --- SCROLL AREA DLA PARAMETRÓW ---
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        
+        scroll_content = QWidget()
+        layout = QVBoxLayout(scroll_content)
         layout.setSpacing(15)
         
         # --- SEKCJA GŁÓWNA USTAWIEŃ ---
         top_layout = QHBoxLayout()
-        
         form_layout = QFormLayout()
         
-        self.input_n_trials = QLineEdit("1000")
+        self.input_n_trials = QLineEdit("50000")
         form_layout.addRow("Liczba prób (iteracji):", self.input_n_trials)
         
-        self.input_min_trades = QLineEdit("50")
+        self.input_min_trades = QLineEdit("100")
         form_layout.addRow("Min. liczba transakcji (Anti-Overfitting):", self.input_min_trades)
         
         top_layout.addLayout(form_layout)
@@ -147,32 +182,66 @@ class BacktesterApp:
             layout.addLayout(row_layout)
             self.opt_ui_elements[param_key] = (chk, inp_min, inp_max, inp_step)
         
-        # Przykładowe parametry (możesz dopisać więcej kopiując funkcję)
-        add_opt_row("Take Profit (%)", "take_profit", "20", "200", "10")
-        add_opt_row("Stop Loss (%)", "stop_loss", "20", "200", "10")
-        add_opt_row("Dystans 1-szej poz. (%)", "first_trade_percent", "0", "50", "5")
-        add_opt_row("Mnożnik po 1 stracie", "multiplier_1", "1", "4", "1")
+        # 1. Czas startu i struktura kanału
+        add_opt_row("Godzina startu", "start_hour", "8", "12", "1")
+        add_opt_row("Minuta startu", "start_minute", "0", "0", "0")
+        add_opt_row("Liczba świec do kanału", "candle_count", "1", "6", "1")
+        add_opt_row("Czas trwania kanału (min)", "channel_duration", "240", "480", "60")
+        add_opt_row("Min. wysokość kanału", "min_candle_height", "40", "100", "10")
+        add_opt_row("Max. wysokość kanału", "max_candle_height", "200", "1000", "100")
         
-        # --- PASEK POSTĘPU I PRZYCISK ---
+        # 2. Główna logika zarządzania ryzykiem
+        add_opt_row("Dystans 1-szej poz. (%)", "first_trade_percent", "0", "50", "5")
+        add_opt_row("Take Profit (%)", "take_profit", "50", "200", "10")
+        add_opt_row("Stop Loss (%)", "stop_loss", "0", "100", "10")
+        
+        # 3. Logika drugiej pozycji
+        add_opt_row("Dystans 2-giej poz. (%)", "second_trade_percent", "0", "50", "5")
+        add_opt_row("Stawka 2-giej poz. (% 1-szej)", "second_trade_stake", "0", "100", "10")
+        
+        # 4. Zamykanie sesji
+        add_opt_row("Godzina zamknięcia (EOD)", "close_hour", "20", "23", "1")
+        add_opt_row("Godzina zamknięcia (Piątek)", "friday_close_hour", "20", "23", "1")
+        
+        # 5. Systematyka mnożników (Martyngał)
+        add_opt_row("Mnożnik po 1 stracie", "multiplier_1", "1", "4", "1")
+        add_opt_row("Mnożnik po 2 stratach", "multiplier_2", "1", "4", "1")
+        add_opt_row("Mnożnik po 3 stratach", "multiplier_3", "1", "4", "1")
+        add_opt_row("Mnożnik po 4 stratach", "multiplier_4", "1", "4", "1")
+        add_opt_row("Mnożnik po 5 stratach", "multiplier_5", "1", "4", "1")
+
+        layout.addStretch() # Dopycha na górę
+        scroll.setWidget(scroll_content)
+        main_layout.addWidget(scroll) # Dodajemy scrolla do głównego widoku
+        
+        # --- PASEK POSTĘPU I PRZYCISK (POZA SCROLLEM - STATYCZNE) ---
         self.opt_progress = QProgressBar()
         self.opt_progress.setValue(0)
         self.opt_progress.setTextVisible(True)
-        layout.addWidget(self.opt_progress)
+        self.opt_progress.setAlignment(Qt.AlignCenter)
+        main_layout.addWidget(self.opt_progress)
         
         self.btn_start_opt = QPushButton("🤖 URUCHOM SZTUCZNĄ INTELIGENCJĘ")
         self.btn_start_opt.setStyleSheet("background-color: #7b1fa2; font-size: 16px;")
         self.btn_start_opt.clicked.connect(self.start_optimization)
-        layout.addWidget(self.btn_start_opt)
+        main_layout.addWidget(self.btn_start_opt)
         
-        # --- TABELA WYNIKÓW ---
+        # --- TABELA WYNIKÓW (POZA SCROLLEM - STATYCZNE) ---
         self.opt_results_table = QTableWidget()
-        self.opt_results_table.setColumnCount(4)
-        self.opt_results_table.setHorizontalHeaderLabels(["Zysk Netto ($)", "Win Rate (%)", "Ilość Transakcji", "Najlepsze Parametry"])
+        self.opt_results_table.setColumnCount(5)
+        self.opt_results_table.setHorizontalHeaderLabels([
+            "Zysk (Trening)", "Zysk (OOS Test!)", "Win Rate (Trening)", 
+            "Transakcje (IS / OOS)", "Najlepsze Parametry"
+        ])
         self.opt_results_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.opt_results_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        self.opt_results_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.opt_results_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.opt_results_table.verticalHeader().setVisible(False)
-        layout.addWidget(self.opt_results_table)
+        self.opt_results_table.setMinimumHeight(200) # Gwarantujemy jej miejsce
+        
+        # PODPIĘCIE KLIKNIĘCIA DO KOPIOWANIA
+        self.opt_results_table.itemClicked.connect(self.copy_opt_parameters) 
+        main_layout.addWidget(self.opt_results_table)
 
     def start_optimization(self):
         """Zbiera dane z UI i odpala wątek Optuny"""
@@ -247,6 +316,9 @@ class BacktesterApp:
     def update_opt_progress(self, current_trial):
         """Aktualizuje pasek postępu (wywoływane przez QThread)"""
         self.opt_progress.setValue(current_trial)
+        maks = self.opt_progress.maximum()
+        # Wymusza na QProgressBar pokazanie niestandardowego tekstu
+        self.opt_progress.setFormat(f"Próba {current_trial} / {maks} (%p%)")
 
     def on_optimization_error(self, err_msg):
         """Obsługa błędu krytycznego z wątku Optuny"""
@@ -266,25 +338,36 @@ class BacktesterApp:
             
         self.opt_results_table.setRowCount(len(results))
         for row, res in enumerate(results):
-            # Formatowanie zysku
-            item_profit = QTableWidgetItem(f"{res['profit']:.2f} $")
-            item_profit.setForeground(QColor(0, 255, 0) if res['profit'] > 0 else QColor(255, 0, 0))
+            # 1. Zysk Treningowy (In-Sample)
+            item_profit_is = QTableWidgetItem(f"{res['profit']:.2f} $")
+            item_profit_is.setForeground(QColor(0, 255, 0) if res['profit'] > 0 else QColor(255, 0, 0))
             
-            # Formatowanie reszty
+            # 2. Zysk Walidacyjny (Out-of-Sample)
+            item_profit_oos = QTableWidgetItem(f"{res.get('profit_oos', 0):.2f} $")
+            # Podkreślamy wagę tego wyniku!
+            font = item_profit_oos.font()
+            font.setBold(True)
+            item_profit_oos.setFont(font)
+            item_profit_oos.setForeground(QColor(0, 255, 0) if res.get('profit_oos', 0) > 0 else QColor(255, 0, 0))
+            
+            # 3. Pozostałe statystyki
             item_wr = QTableWidgetItem(f"{res['win_rate']:.2f} %")
-            item_trades = QTableWidgetItem(str(res['trades']))
+            item_trades = QTableWidgetItem(f"{res['trades']} / {res.get('trades_oos', 0)}")
             
-            # Parametry jako czytelny string
+            # 4. Parametry jako czytelny string
             params_str = ", ".join([f"{k}: {v}" for k, v in res['params'].items()])
             item_params = QTableWidgetItem(params_str)
+            item_params.setData(Qt.UserRole, res['params']) # <--- DODAJ TĘ LINIJKĘ (Ukrywamy słownik)
+
             
-            # Wstawienie do tabeli
-            self.opt_results_table.setItem(row, 0, item_profit)
-            self.opt_results_table.setItem(row, 1, item_wr)
-            self.opt_results_table.setItem(row, 2, item_trades)
-            self.opt_results_table.setItem(row, 3, item_params)
+            # Wstawienie do tabeli (5 kolumn)
+            self.opt_results_table.setItem(row, 0, item_profit_is)
+            self.opt_results_table.setItem(row, 1, item_profit_oos)
+            self.opt_results_table.setItem(row, 2, item_wr)
+            self.opt_results_table.setItem(row, 3, item_trades)
+            self.opt_results_table.setItem(row, 4, item_params)
             
-        QMessageBox.information(self.window, "Sukces!", "Optymalizacja zakończona! Wyniki w tabeli.")
+        QMessageBox.information(self.window, "Sukces!", "Optymalizacja zakończona! Koniecznie porównaj Zysk z Treningu z Zyskiem OOS.")
 
     def get_app_dir(self):
         """Tworzy i zwraca ukryty systemowy folder aplikacji"""
@@ -881,6 +964,28 @@ class BacktesterApp:
             QMessageBox.critical(self.window, "Błąd Bota", f"Błąd w obliczeniach:\n{str(e)}")
             import traceback
             traceback.print_exc()
+    def copy_opt_parameters(self, item):
+        """Kopiuje parametry z klikniętego rzędu do schowka systemowego."""
+        row = item.row()
+        
+        # Parametry zawsze trzymamy w 4 kolumnie (indeks 4)
+        params_item = self.opt_results_table.item(row, 4)
+        params_dict = params_item.data(Qt.UserRole)
+        
+        if params_dict:
+            # Formatujemy je ładnie pod siebie
+            formatted_params = "\n".join([f"{k}: {v}" for k, v in params_dict.items()])
+            
+            # Kopiujemy do schowka
+            clipboard = QApplication.clipboard()
+            clipboard.setText(formatted_params)
+            
+            # Wyświetlamy powiadomienie
+            QMessageBox.information(
+                self.window, 
+                "Skopiowano!", 
+                f"Zwycięskie parametry skopiowane do schowka (Ctrl+V):\n\n{formatted_params}"
+            )
 
 def main():
     app = QApplication(sys.argv)

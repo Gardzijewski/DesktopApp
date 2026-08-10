@@ -10,7 +10,7 @@ import time
 # ==========================================
 # ŚWIAT ROBOTNIKA (NUMBA)
 # ==========================================
-@njit
+@njit(nogil=True)
 def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle_height, max_candle_height, entry_height, multiplier_1, multiplier_2, multiplier_3, multiplier_4, multiplier_5, close_friday, friday_close_hour, close_eod, close_hour, second_trade_procent, second_trade_stake):
     
     # 1. Deklaracja stanu początkowego (Pamięć bota)
@@ -323,7 +323,7 @@ class FastBacktester:
         self.start_minute = int(settings['start_minute'])
         self.channel_duration = int(settings['channel_duration'])
         self.use_body = bool(settings['use_body'])
-        self.candle_count = int(settings['candle_count'].split()[0])
+        self.candle_count = int(str(settings['candle_count']).split()[0])
         self.min_candle_height = float(settings['min_candle_height'])
         self.max_candle_height = float(settings['max_candle_height'])
 

@@ -41,12 +41,12 @@ class StrategyOptimizer:
             win_rate, net_profit, total_trades = tester.get_results()
         except Exception as e:
             # W razie krytycznego błędu (np. złe proporcje kanału) zwracamy potężną karę
-            return -999999.0
+            return 0
 
         # 4. TWARDY SYSTEM KAR (Anti-Overfitting)
         # Jeśli strategia dała zysk, ale zagrała za mało razy - odrzucamy ją całkowicie
         if total_trades < self.min_trades:
-            return -999999.0
+            return 0
 
         # 5. Zapamiętujemy dodatkowe statystyki dla wygranych prób
         trial.set_user_attr("total_trades", total_trades)
