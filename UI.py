@@ -34,16 +34,40 @@ class OptimizerWorker(QThread):
 
     def run(self):
         try:
-            # 1. PODZIAŁ DANYCH: 70% Trening (In-Sample) / 30% Test (Out-of-Sample)
-            total_rows = len(self.df_candles)
+            # 1. PRZYGOTOWANIE MACIERZY (RAZ NA ZAWSZE, POZA PĘTLĄ OPTUNY!)
+            import pandas as pd
+            df = self.df_candles.copy()
+            
+            # Wyciąganie czasu i flag
+            df['Minute'] = df.index.minute
+            df['Hour'] = df.index.hour
+            df['Day'] = df.index.day
+            df['Month'] = df.index.month
+            df['Year'] = df.index.year
+            df['IsFriday'] = (df.index.weekday == 4).astype(int)
+            
+            # Odcięcie historii
+            use_days_limit = self.base_settings.get('use_days_limit', True)
+            days_back = int(self.base_settings['days_back'])
+            if use_days_limit:
+                limit_time = df.index.max() - pd.Timedelta(days=days_back)
+                df_filtered = df[df.index >= limit_time]
+            else:
+                df_filtered = df
+
+            # Tworzymy surową tablicę NumPy
+            core_matrix = df_filtered[['Minute','Hour','Day','Month','Year', 'Open', 'Close', 'High', 'Low', 'IsFriday']].to_numpy()
+
+            # 2. PODZIAŁ 70/30 (IN-SAMPLE / OUT-OF-SAMPLE)
+            total_rows = len(core_matrix)
             split_idx = int(total_rows * 0.7)
             
-            df_candles_is = self.df_candles.iloc[:split_idx].copy()
-            df_candles_oos = self.df_candles.iloc[split_idx:].copy()
+            core_matrix_is = core_matrix[:split_idx]
+            core_matrix_oos = core_matrix[split_idx:]
 
-            # 2. TRENOWANIE SZTUCZNEJ INTELIGENCJI NA 70% DANYCH
+            # 3. TRENOWANIE SZTUCZNEJ INTELIGENCJI
             opt = StrategyOptimizer(
-                df_candles=df_candles_is,
+                df_candles=core_matrix_is, # Przekazujemy CZYSTY NumPy
                 base_settings=self.base_settings,
                 opt_params=self.opt_params,
                 min_trades=self.min_trades,
@@ -53,28 +77,24 @@ class OptimizerWorker(QThread):
             def prog_callback(current_trial):
                 self.progress_update.emit(current_trial)
 
-            # Optuna zwraca TOP 10 najlepszych strategii (wytrenowanych na In-Sample)
             results = opt.run_optimization(progress_callback=prog_callback)
             
-            # 3. WALIDACJA NA UKRYTYCH DANYCH (OOS) - 30%
-            from fast_backtest import FastBacktester  # Importujemy silnik JIT
+            # 4. WALIDACJA OOS
+            from fast_backtest import FastBacktester
             
             for res in results:
-                # Kopiujemy ustawienia bazowe i podmieniamy tylko te parametry, które wygrały
                 test_settings = self.base_settings.copy()
                 test_settings.update(res['params'])
                 
-                # Odpalamy szybki silnik na danych ukrytych (OOS)
-                tester = FastBacktester(df_candles_oos, test_settings)
+                # Test na ukrytych danych
+                tester = FastBacktester(core_matrix_oos, test_settings)
                 tester.backtest()
                 oos_win_rate, oos_net_profit, oos_total_trades = tester.get_results()
                 
-                # Dopisujemy brutalną prawdę do wyników
                 res['profit_oos'] = oos_net_profit
                 res['win_rate_oos'] = oos_win_rate
                 res['trades_oos'] = oos_total_trades
             
-            # 4. WYSŁANIE GOTOWYCH DANYCH DO TABELI UI
             self.optimization_finished.emit(results)
             
         except Exception as e:
@@ -141,7 +161,7 @@ class BacktesterApp:
         top_layout = QHBoxLayout()
         form_layout = QFormLayout()
         
-        self.input_n_trials = QLineEdit("50000")
+        self.input_n_trials = QLineEdit("5000")
         form_layout.addRow("Liczba prób (iteracji):", self.input_n_trials)
         
         self.input_min_trades = QLineEdit("100")
@@ -184,7 +204,7 @@ class BacktesterApp:
         
         # 1. Czas startu i struktura kanału
         add_opt_row("Godzina startu", "start_hour", "8", "12", "1")
-        add_opt_row("Minuta startu", "start_minute", "0", "0", "0")
+        add_opt_row("Minuta startu", "start_minute", "0", "45", "5")
         add_opt_row("Liczba świec do kanału", "candle_count", "1", "6", "1")
         add_opt_row("Czas trwania kanału (min)", "channel_duration", "240", "480", "60")
         add_opt_row("Min. wysokość kanału", "min_candle_height", "40", "100", "10")
@@ -965,27 +985,60 @@ class BacktesterApp:
             import traceback
             traceback.print_exc()
     def copy_opt_parameters(self, item):
-        """Kopiuje parametry z klikniętego rzędu do schowka systemowego."""
+        """Wstrzykuje parametry z klikniętego rzędu prosto do pierwszej zakładki!"""
         row = item.row()
         
-        # Parametry zawsze trzymamy w 4 kolumnie (indeks 4)
+        # Pobieramy nasz ukryty słownik z parametrami
         params_item = self.opt_results_table.item(row, 4)
         params_dict = params_item.data(Qt.UserRole)
         
         if params_dict:
-            # Formatujemy je ładnie pod siebie
+            # 1. Mapa drogowa: Klucz Optuny -> Twoje obiekty QLineEdit w UI
+            mapping = {
+                "start_hour": self.window.input_start_hour,
+                "start_minute": self.window.input_start_minute,
+                "channel_duration": self.window.input_channel_duration,
+                "min_candle_height": self.window.input_min_candle_height,
+                "max_candle_height": self.window.input_max_candle_height,
+                "first_trade_percent": self.window.input_first_trade_percent,
+                "take_profit": self.window.input_take_profit,
+                "stop_loss": self.window.input_stop_loss,
+                "second_trade_percent": self.window.input_second_trade_percent,
+                "second_trade_stake": self.window.input_second_trade_stake,
+                "close_hour": self.window.input_close_hour,
+                "friday_close_hour": self.window.input_friday_close_hour,
+                "multiplier_1": self.window.input_multiplier_1,
+                "multiplier_2": self.window.input_multiplier_2,
+                "multiplier_3": self.window.input_multiplier_3,
+                "multiplier_4": self.window.input_multiplier_4,
+                "multiplier_5": self.window.input_multiplier_5,
+            }
+
+            # 2. Pętla wpisująca dane do okienek
+            for key, value in params_dict.items():
+                if key in mapping:
+                    # QLineEdit wymaga czystego tekstu (stringa)
+                    mapping[key].setText(str(value))
+                elif key == "candle_count":
+                    # Specjalna logika dla rozwijanej listy (QComboBox) - np. "2 świece"
+                    for i in range(self.window.combo_candle_count.count()):
+                        if str(value) in self.window.combo_candle_count.itemText(i):
+                            self.window.combo_candle_count.setCurrentIndex(i)
+                            break
+
+            # 3. Kopiujemy do schowka jako bonus (żeby można było wkleić np. szefom na Slacku)
             formatted_params = "\n".join([f"{k}: {v}" for k, v in params_dict.items()])
-            
-            # Kopiujemy do schowka
             clipboard = QApplication.clipboard()
             clipboard.setText(formatted_params)
             
-            # Wyświetlamy powiadomienie
+            # 4. Potwierdzenie i "Teleportacja"
             QMessageBox.information(
                 self.window, 
-                "Skopiowano!", 
-                f"Zwycięskie parametry skopiowane do schowka (Ctrl+V):\n\n{formatted_params}"
+                "Zastosowano!", 
+                "Parametry zostały wczytane do Głównej Zakładki!\nMożesz teraz od razu kliknąć 'START BACKTESTU'."
             )
+            # Przerzucamy użytkownika od razu na pierwszą zakładkę z załadowanymi danymi
+            self.tabs.setCurrentIndex(0)
 
 def main():
     app = QApplication(sys.argv)

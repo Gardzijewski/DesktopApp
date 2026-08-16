@@ -56,7 +56,7 @@ class StrategyOptimizer:
         return net_profit
 
     def run_optimization(self, progress_callback=None):
-        # Tworzymy badanie nastawione na maksymalizację (maximize) zysku
+        # Tworzymy badanie nastawione na maksymalizację zysku
         study = optuna.create_study(direction="maximize")
         
         # Callback do aktualizacji paska postępu w UI
@@ -65,14 +65,40 @@ class StrategyOptimizer:
                 progress_callback(len(study.trials))
 
         # ODPALAMY OPTYMALIZACJĘ
-        # n_jobs=-1 angażuje 100% rdzeni procesora
-        study.optimize(self.objective, n_trials=self.n_trials, callbacks=[_callback], n_jobs=-1)
+        study.optimize(
+            self.objective, 
+            n_trials=self.n_trials, 
+            callbacks=[_callback], 
+            n_jobs=-1,
+            gc_after_trial=True 
+        )
 
-        # Zbieramy TOP 10 wyników (sortujemy po value, czyli zysku netto)
+        # 1. Filtrujemy tylko udane próby i sortujemy od największego zysku
         completed_trials = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE and t.value != -999999.0]
         completed_trials.sort(key=lambda t: t.value, reverse=True)
-        top_10 = completed_trials[:10]
 
+        # 2. FILTRACJA PO UNIKALNYM WYNIKU FINANSOWYM (Zamiast po parametrach)
+        top_10 = []
+        seen_performances = set()
+
+        for trial in completed_trials:
+            # Pobieramy Zysk (zaokrąglony do 2 miejsc po przecinku) i liczbę transakcji
+            profit_rounded = round(trial.value, 2)
+            trades_count = trial.user_attrs.get("total_trades", 0)
+            
+            # Tworzymy sygnaturę opartą na WYNIKU (np. "998891.92_320")
+            performance_signature = f"{profit_rounded}_{trades_count}"
+            
+            # Jeśli jeszcze nie mamy w Top 10 strategii o dokładnie takim samym zysku i liczbie transakcji:
+            if performance_signature not in seen_performances:
+                seen_performances.add(performance_signature)
+                top_10.append(trial)
+                
+                # Zatrzymujemy się, gdy zbierzemy 10 różnych wyników rynkowych
+                if len(top_10) == 10:
+                    break
+
+        # 3. Pakowanie wyników dla UI
         results = []
         for trial in top_10:
             results.append({
@@ -83,4 +109,3 @@ class StrategyOptimizer:
             })
             
         return results
-    
