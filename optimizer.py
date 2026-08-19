@@ -95,7 +95,7 @@ class StrategyOptimizer:
                 top_10.append(trial)
                 
                 # Zatrzymujemy się, gdy zbierzemy 10 różnych wyników rynkowych
-                if len(top_10) == 10:
+                if len(top_10) == 20:
                     break
 
         # 3. Pakowanie wyników dla UI

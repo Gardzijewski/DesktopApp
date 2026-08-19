@@ -490,7 +490,7 @@ class BacktesterApp:
         form_layout.addRow("Dostawca danych:", self.window.combo_provider)
 
         self.window.combo_timeframe = QComboBox()
-        self.window.combo_timeframe.addItems(["15m", "30m", "1H", "4H"])
+        self.window.combo_timeframe.addItems(["5m", "10m", "15m", "30m", "1H", "4H"])
         self.window.combo_timeframe.setCurrentText("1H")
         form_layout.addRow("Interwał (Timeframe):", self.window.combo_timeframe)
 

@@ -31,6 +31,8 @@ class CapitalConnector(BaseInterface):
 
     def fetch_candles(self,symbol:str,timeframe:str,days_back:int) -> pd.DataFrame:
         intervals = {
+            "5m": {"api":"MINUTE_5", "per_hour": 12},
+            "10m": {"api":"MINUTE_10", "per_hour": 6},
             "15m": {"api":"MINUTE_15", "per_hour": 4},
             "30m": {"api":"MINUTE_30", "per_hour": 2},
             "1H": {"api":"HOUR", "per_hour": 1},
@@ -63,7 +65,7 @@ class CapitalConnector(BaseInterface):
                 minutes_diff = (now - last_date).total_seconds() / 60.0
                 
                 # Wyciągamy czas trwania interwału z Twojego stringa (np. "15m" -> 15)
-                tf_minutes = {"15m": 15, "30m": 30, "1H": 60, "4H": 240, "1D": 1440}.get(timeframe, 60)
+                tf_minutes = {"5m": 5, "10m": 10,"15m": 15, "30m": 30, "1H": 60, "4H": 240, "1D": 1440}.get(timeframe, 60)
 
                 # ==========================================
                 # TARCZA: Jeśli od ostatniej świeczki minęło mniej minut 

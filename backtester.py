@@ -115,7 +115,11 @@ class Backtester:
         self.df.loc[is_filtered, 'Channel_Bottom'] = channel_bottom
     
         # wyznaczanie calego kanalu
-        if self.settings["timeframe"] == "15m":
+        if self.settings["timeframe"] == "5m":
+            time_limit = self.channel_duration//5
+        elif self.settings["timeframe"] == "10m":
+            time_limit = self.channel_duration//10
+        elif self.settings["timeframe"] == "15m":
             time_limit = self.channel_duration//15
         elif self.settings["timeframe"] == "30m":
             time_limit = self.channel_duration//30

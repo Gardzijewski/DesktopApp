@@ -20,6 +20,8 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
     trade_was_shredded = False
 
     net_profit = 0.0
+    max_peak = 0.0
+    max_drawdown = 0.0
     main_loses = 0
     main_wins = 0
     double_loses = 0
@@ -287,29 +289,41 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
                 transaction_status = 0
                 
             elif high_price >= actual_sl:
-                won_amount_1 = (actual_entry - actual_sl) * actual_qty
-                net_profit += won_amount_1
-                main_loses += 1
-                
-                if transaction_status == -2:
-                    won_amount_2 = (actual_entry_2 - actual_sl) * actual_qty_2
-                    net_profit += won_amount_2
-                    double_loses += 1
+                    won_amount_1 = (actual_entry - actual_sl) * actual_qty
+                    net_profit += won_amount_1
+                    main_loses += 1
                     
-                actual_losestreak += 1
-                trade_was_shredded = False
-                actual_sl = 0.0 
-                actual_tp = 0.0 
-                actual_entry = 0.0 
-                actual_entry_2 = 0.0
-                transaction_status = 0
+                    if transaction_status == -2:
+                        won_amount_2 = (actual_entry_2 - actual_sl) * actual_qty_2
+                        net_profit += won_amount_2
+                        double_loses += 1
+                        
+                    actual_losestreak += 1
+                    trade_was_shredded = False
+                    actual_sl = 0.0 
+                    actual_tp = 0.0 
+                    actual_entry = 0.0 
+                    actual_entry_2 = 0.0
+                    transaction_status = 0
 
+        # =======================================================
+        # === AKTUALIZACJA DRAWDOWNU (SAM DÓŁ PĘTLI FOR) ========
+        # =======================================================
+        if net_profit > max_peak:
+            max_peak = net_profit
+        
+        current_dd = max_peak - net_profit
+        if current_dd > max_drawdown:
+            max_drawdown = current_dd
+
+    # === PODSUMOWANIE PO PĘTLI ===
     total_trades = main_wins + double_wins + main_loses + double_loses
     win_rate = 0.0
     if total_trades != 0:        
         win_rate = ((main_wins + double_wins) / total_trades) * 100.0 
 
-    return net_profit, total_trades, win_rate
+    # ZWRACAMY 4 PARAMETRY, DODANO MAX_DRAWDOWN
+    return net_profit, total_trades, win_rate, max_drawdown
 
 class FastBacktester:
     # Pobieramy CZYSTĄ macierz NumPy od razu z Optuny, zero operacji na Pandas!
@@ -344,7 +358,9 @@ class FastBacktester:
         self.multiplier_5 = float(settings['multiplier_5'])
 
         # Obliczanie czasu wygasania kanału
-        if self.settings["timeframe"] == "15m": self.time_limit = self.channel_duration//15
+        if self.settings["timeframe"] == "5m": self.time_limit = self.channel_duration//5
+        elif self.settings["timeframe"] == "10m": self.time_limit = self.channel_duration//10
+        elif self.settings["timeframe"] == "15m": self.time_limit = self.channel_duration//15
         elif self.settings["timeframe"] == "30m": self.time_limit = self.channel_duration//30
         elif self.settings["timeframe"] == "1H": self.time_limit = self.channel_duration//60
         elif self.settings["timeframe"] == "4H": self.time_limit = self.channel_duration//240
@@ -352,7 +368,7 @@ class FastBacktester:
 
     def backtest(self):
         # Odpalenie samej Numby, żadnego Pandas w pętli!
-        self.net_profit, self.total_trades, self.win_rate = faster_loop(
+        self.net_profit, self.total_trades, self.win_rate,self.max_drawdown = faster_loop(
             self.core,
             self.start_hour,
             self.start_minute,
@@ -379,4 +395,4 @@ class FastBacktester:
         )
 
     def get_results(self):
-        return self.win_rate, self.net_profit, self.total_trades
+        return self.win_rate, self.net_profit, self.total_trades, self.max_drawdown

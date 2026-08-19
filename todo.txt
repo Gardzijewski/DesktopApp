@@ -1,7 +1,6 @@
-- trzeba ten withdraw
+- trzeba ten dropdown
 - w ciagu roku ile max spadl kapital
 - risk/reward
-- glowne kryterium: przelicznik na zlotowke - czy kapital poczatkowy ile rosl czy usredniony zysk na transakcje i ilosc transakcji
-- risk/reward
-- 10 i 5 min swieczki
-- 20 strategii
+- glowne kryterium: przelicznik na zlotowke - czyli usredniony zysk na transakcje i ilosc transakcji
+zrobione - 10 i 5 min swieczki
+zrobione - 20 strategii
