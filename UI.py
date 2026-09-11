@@ -2,6 +2,7 @@ import sys
 import os
 import time
 import json
+import matplotlib.pyplot as plt
 from PySide6.QtWidgets import (QApplication, QMessageBox, QHeaderView, QTableWidgetItem, 
                                QTableWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, 
                                QFileDialog, QMainWindow, QWidget, QFrame, QScrollArea,
@@ -79,22 +80,68 @@ class OptimizerWorker(QThread):
 
             results = opt.run_optimization(progress_callback=prog_callback)
             
-            # 4. WALIDACJA OOS
-            from fast_backtest import FastBacktester
+            # 4. WALIDACJA NA PEŁNYM OKRESIE (100% DANYCH)
+            # 4. WALIDACJA NA PEŁNYM OKRESIE (GŁÓWNY SILNIK Z UWZGLĘDNIENIEM SPREADU)
+            from backtester import Backtester
             
             for res in results:
                 test_settings = self.base_settings.copy()
                 test_settings.update(res['params'])
-                
-                # Test na ukrytych danych
-                tester = FastBacktester(core_matrix_oos, test_settings)
+                test_settings['candle_count'] = str(test_settings['candle_count'])
+                # Uruchamiamy powolny, precyzyjny silnik na PEŁNYCH danych (Pandas)
+                # Używamy self.df_candles, bo główny silnik przyjmuje DataFrame!
+                tester = Backtester(self.df_candles, test_settings)
                 tester.backtest()
-                oos_win_rate, oos_net_profit, oos_total_trades = tester.get_results()
                 
-                res['profit_oos'] = oos_net_profit
-                res['win_rate_oos'] = oos_win_rate
-                res['trades_oos'] = oos_total_trades
-            
+                # Ręczne wyliczanie precyzyjnych statystyk bezpośrednio z historii transakcji
+                running_equity = 0.0
+                max_peak = 0.0
+                max_dd = 0.0
+                total_profit = 0.0
+                completed_trades = 0
+                zielone = 0
+                czerwone = 0
+                
+                for trade in tester.trade_history:
+                    if trade.get('profit') is not None:
+                        profit = float(trade['profit'])
+                        running_equity += profit
+                        total_profit += profit
+                        completed_trades += 1
+                        
+                        if profit > 0:
+                            zielone += 1
+                        elif profit < 0:
+                            czerwone += 1
+                            
+                        # Liczymy drawdown dokładnie tak samo, jak robi to główny panel
+                        if running_equity > max_peak:
+                            max_peak = running_equity
+                            
+                        current_dd = max_peak - running_equity
+                        if current_dd > max_dd:
+                            max_dd = current_dd
+                            
+                # Pobranie kapitału z ustawień
+                init_cap = float(self.base_settings.get('initial_capital', 100000))
+                
+                # Złożenie ostatecznych metryk
+                final_capital = init_cap + total_profit
+                dd_pct = (max_dd / init_cap) * 100 if init_cap > 0 else 0
+                avg_profit = total_profit / completed_trades if completed_trades > 0 else 0
+                win_rate = (zielone / completed_trades * 100) if completed_trades > 0 else 0
+                wl_ratio = f"{zielone} / {czerwone}"
+                
+                # Zapisujemy do słownika (tabela odczyta to automatycznie)
+                res['full_init_cap'] = init_cap
+                res['full_final_cap'] = final_capital
+                res['full_dd_pct'] = dd_pct
+                res['full_avg_profit'] = avg_profit
+                res['full_win_rate'] = win_rate
+                res['full_tp_sl'] = wl_ratio
+
+                results.sort(key=lambda x: x.get('full_avg_profit', 0), reverse=True)
+                
             self.optimization_finished.emit(results)
             
         except Exception as e:
@@ -104,7 +151,7 @@ class OptimizerWorker(QThread):
 class BacktesterApp:
     def __init__(self):
         self.window = QMainWindow()
-        self.window.setWindowTitle("Autorski Backtester - Python Edition")
+        self.window.setWindowTitle("Autorski Backtester - Python Edition 31.08.2026")
         self.window.resize(1200, 800)
 
         
@@ -248,19 +295,23 @@ class BacktesterApp:
         
         # --- TABELA WYNIKÓW (POZA SCROLLEM - STATYCZNE) ---
         self.opt_results_table = QTableWidget()
-        self.opt_results_table.setColumnCount(5)
+        self.opt_results_table.setColumnCount(7) 
         self.opt_results_table.setHorizontalHeaderLabels([
-            "Zysk (Trening)", "Zysk (OOS Test!)", "Win Rate (Trening)", 
-            "Transakcje (IS / OOS)", "Najlepsze Parametry"
+            "Kapitał Początkowy", 
+            "maksymalne obsuniecie w procentach od kapitalu poczatkowego", 
+            "Średni Zysk", 
+            "Win Rate", 
+            "Stosunek (Zielone / Czerwone)",
+            "Kapitał Końcowy", 
+            "Kopiuj ustawienia"
         ])
         self.opt_results_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.opt_results_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        self.opt_results_table.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeToContents) # Dopasowanie do ostatniej
         self.opt_results_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.opt_results_table.verticalHeader().setVisible(False)
-        self.opt_results_table.setMinimumHeight(200) # Gwarantujemy jej miejsce
+        self.opt_results_table.setMinimumHeight(200)
         
         # PODPIĘCIE KLIKNIĘCIA DO KOPIOWANIA
-        self.opt_results_table.itemClicked.connect(self.copy_opt_parameters) 
         main_layout.addWidget(self.opt_results_table)
 
     def start_optimization(self):
@@ -278,6 +329,7 @@ class BacktesterApp:
             
         try:
             base_settings = get_settings(self.window)
+            base_settings['initial_capital'] = float(self.window.input_initial_capital.text()) # Wstrzykujemy kapitał
             n_trials = int(self.input_n_trials.text())
             min_trades = int(self.input_min_trades.text())
         except ValueError:
@@ -332,6 +384,54 @@ class BacktesterApp:
         self.opt_thread.error_occurred.connect(self.on_optimization_error)
         
         self.opt_thread.start()
+    def show_drawdown_chart(self):
+        """Generuje profesjonalny wykres Underwater Curve dla zysku i drawdownu."""
+        if not hasattr(self, 'silnik') or not self.silnik.trade_history:
+            QMessageBox.warning(self.window, "Błąd", "Najpierw uruchom backtest, aby wygenerować dane!")
+            return
+
+        
+
+        equity = 0.0
+        max_peak = 0.0
+        dd_curve = []
+        equity_curve = []
+
+        # Rekonstrukcja krzywej kapitału i obsunięcia transakcja po transakcji
+        for trade in self.silnik.trade_history:
+            if trade.get('profit') is not None:
+                equity += float(trade['profit'])
+                if equity > max_peak:
+                    max_peak = equity
+                
+                current_dd = max_peak - equity
+                dd_curve.append(-current_dd) # Wartość ujemna, bo to zjazd w dół
+                equity_curve.append(equity)
+
+        if not dd_curve:
+            return
+
+        # Ustawienia stylu wykresu
+        plt.style.use('dark_background')
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+        fig.canvas.manager.set_window_title('Analiza Ryzyka - Underwater Curve')
+        
+        # Wykres 1: Kapitał całkowity
+        ax1.plot(equity_curve, color='#00e676', linewidth=2)
+        ax1.set_title("Krzywa Kapitału (Zysk rosnący od 0$)")
+        ax1.set_ylabel("Zysk Netto ($)")
+        ax1.grid(color='#2b2b36', linestyle='--', linewidth=0.5)
+
+        # Wykres 2: Drawdown (Wypełniony kolorem)
+        ax2.fill_between(range(len(dd_curve)), dd_curve, 0, color='#ff5252', alpha=0.5)
+        ax2.plot(dd_curve, color='#ff1744', linewidth=1.5)
+        ax2.set_title("Wykres Obsunięcia (Drawdown)")
+        ax2.set_xlabel("Numer Transakcji")
+        ax2.set_ylabel("Spadek od szczytu ($)")
+        ax2.grid(color='#2b2b36', linestyle='--', linewidth=0.5)
+
+        plt.tight_layout()
+        plt.show()
 
     def update_opt_progress(self, current_trial):
         """Aktualizuje pasek postępu (wywoływane przez QThread)"""
@@ -358,36 +458,99 @@ class BacktesterApp:
             
         self.opt_results_table.setRowCount(len(results))
         for row, res in enumerate(results):
-            # 1. Zysk Treningowy (In-Sample)
-            item_profit_is = QTableWidgetItem(f"{res['profit']:.2f} $")
-            item_profit_is.setForeground(QColor(0, 255, 0) if res['profit'] > 0 else QColor(255, 0, 0))
+            # 1. Kapitał Początkowy
+            item_init = QTableWidgetItem(f"{res.get('full_init_cap', 0):.2f} $")
             
-            # 2. Zysk Walidacyjny (Out-of-Sample)
-            item_profit_oos = QTableWidgetItem(f"{res.get('profit_oos', 0):.2f} $")
-            # Podkreślamy wagę tego wyniku!
-            font = item_profit_oos.font()
+            # 2. Max Drawdown % (Zawsze czerwony dla ostrzeżenia)
+            item_dd = QTableWidgetItem(f"{res.get('full_dd_pct', 0):.2f} %")
+            item_dd.setForeground(QColor(255, 100, 100))
+            
+            # 3. Średni Zysk
+            item_avg = QTableWidgetItem(f"{res.get('full_avg_profit', 0):.2f} $")
+            item_avg.setForeground(QColor(0, 255, 0) if res.get('full_avg_profit', 0) > 0 else QColor(255, 0, 0))
+            
+            # 4. Win Rate
+            item_wr = QTableWidgetItem(f"{res.get('full_win_rate', 0):.2f} %")
+            item_wr.setTextAlignment(Qt.AlignCenter)
+            
+            # 5. Stosunek TP / SL
+            item_tpsl = QTableWidgetItem(str(res.get('full_tp_sl', '-')))
+            item_tpsl.setTextAlignment(Qt.AlignCenter)
+            
+            # 6. Kapitał Końcowy (Pogrubiony, zielony jeśli wyższy niż początkowy)
+            final_cap = res.get('full_final_cap', 0)
+            item_final = QTableWidgetItem(f"{final_cap:.2f} $")
+            font = item_final.font()
             font.setBold(True)
-            item_profit_oos.setFont(font)
-            item_profit_oos.setForeground(QColor(0, 255, 0) if res.get('profit_oos', 0) > 0 else QColor(255, 0, 0))
+            item_final.setFont(font)
+            item_final.setForeground(QColor(0, 255, 0) if final_cap > res.get('full_init_cap', 0) else QColor(255, 0, 0))
             
-            # 3. Pozostałe statystyki
-            item_wr = QTableWidgetItem(f"{res['win_rate']:.2f} %")
-            item_trades = QTableWidgetItem(f"{res['trades']} / {res.get('trades_oos', 0)}")
-            
-            # 4. Parametry jako czytelny string
-            params_str = ", ".join([f"{k}: {v}" for k, v in res['params'].items()])
-            item_params = QTableWidgetItem(params_str)
-            item_params.setData(Qt.UserRole, res['params']) # <--- DODAJ TĘ LINIJKĘ (Ukrywamy słownik)
+            # 7. Przycisk Kopiowania
+            btn_copy = QPushButton("📥 Skopiuj do ustawień")
+            btn_copy.setStyleSheet("""
+                QPushButton { background-color: #2979ff; color: white; font-weight: bold; border-radius: 4px; padding: 5px; }
+                QPushButton:hover { background-color: #1565c0; }
+            """)
+            btn_copy.setCursor(Qt.PointingHandCursor)
+            btn_copy.clicked.connect(lambda checked, p=res['params']: self.apply_optimized_settings(p))
 
-            
-            # Wstawienie do tabeli (5 kolumn)
-            self.opt_results_table.setItem(row, 0, item_profit_is)
-            self.opt_results_table.setItem(row, 1, item_profit_oos)
-            self.opt_results_table.setItem(row, 2, item_wr)
-            self.opt_results_table.setItem(row, 3, item_trades)
-            self.opt_results_table.setItem(row, 4, item_params)
+            # Ustawienie 7 elementów
+            self.opt_results_table.setItem(row, 0, item_init)
+            self.opt_results_table.setItem(row, 1, item_dd)
+            self.opt_results_table.setItem(row, 2, item_avg)
+            self.opt_results_table.setItem(row, 3, item_wr)
+            self.opt_results_table.setItem(row, 4, item_tpsl)
+            self.opt_results_table.setItem(row, 5, item_final)
+            self.opt_results_table.setCellWidget(row, 6, btn_copy)
             
         QMessageBox.information(self.window, "Sukces!", "Optymalizacja zakończona! Koniecznie porównaj Zysk z Treningu z Zyskiem OOS.")
+
+    def apply_optimized_settings(self, params):
+        """Teleportuje zoptymalizowane parametry prosto do głównych inputów w UI"""
+        
+        # 1. Kompletna mapa drogowa (Klucz Optuny -> Pola tekstowe w UI)
+        mapping = {
+            "start_hour": self.window.input_start_hour,
+            "start_minute": self.window.input_start_minute,
+            "channel_duration": self.window.input_channel_duration,
+            "min_candle_height": self.window.input_min_candle_height,
+            "max_candle_height": self.window.input_max_candle_height,
+            "first_trade_percent": self.window.input_first_trade_percent,
+            "take_profit": self.window.input_take_profit,
+            "stop_loss": self.window.input_stop_loss,
+            "second_trade_percent": self.window.input_second_trade_percent,
+            "second_trade_stake": self.window.input_second_trade_stake,
+            "close_hour": self.window.input_close_hour,
+            "friday_close_hour": self.window.input_friday_close_hour,
+            "multiplier_1": self.window.input_multiplier_1,
+            "multiplier_2": self.window.input_multiplier_2,
+            "multiplier_3": self.window.input_multiplier_3,
+            "multiplier_4": self.window.input_multiplier_4,
+            "multiplier_5": self.window.input_multiplier_5,
+        }
+
+        # 2. Pętla wpisująca dane do okienek
+        for key, value in params.items():
+            if key in mapping:
+                mapping[key].setText(str(value))
+            elif key == "candle_count":
+                for i in range(self.window.combo_candle_count.count()):
+                    if str(value) in self.window.combo_candle_count.itemText(i):
+                        self.window.combo_candle_count.setCurrentIndex(i)
+                        break
+
+        # 3. Kopiowanie do schowka jako bonus
+        formatted_params = "\n".join([f"{k}: {v}" for k, v in params.items()])
+        clipboard = QApplication.clipboard()
+        clipboard.setText(formatted_params)
+        
+        # 4. Potwierdzenie i "Teleportacja"
+        QMessageBox.information(
+            self.window, 
+            "Zastosowano!", 
+            "Parametry zostały wczytane do Głównej Zakładki!\nMożesz teraz od razu kliknąć 'START BACKTESTU'."
+        )
+        self.tabs.setCurrentIndex(0)
 
     def get_app_dir(self):
         """Tworzy i zwraca ukryty systemowy folder aplikacji"""
@@ -484,7 +647,7 @@ class BacktesterApp:
 
         # --- USTAWIENIA GŁÓWNE ---
         form_layout.addRow(create_header("USTAWIENIA STRATEGII"))
-
+        
         self.window.combo_provider = QComboBox()
         self.window.combo_provider.addItems(["Capital"])
         form_layout.addRow("Dostawca danych:", self.window.combo_provider)
@@ -512,6 +675,9 @@ class BacktesterApp:
 
         self.window.input_channel_duration = QLineEdit("240")
         form_layout.addRow("Czas trwania kanału (min):", self.window.input_channel_duration)
+
+        self.window.input_initial_capital = QLineEdit("100000")
+        form_layout.addRow("Kapitał początkowy ($):", self.window.input_initial_capital)
 
         self.window.input_entry_amount = QLineEdit("10000")
         form_layout.addRow("Stawka główna (USD):", self.window.input_entry_amount)
@@ -557,7 +723,7 @@ class BacktesterApp:
         self.window.chk_limit_period.setChecked(True)
         form_layout.addRow(self.window.chk_limit_period)
 
-        self.window.input_days_back = QLineEdit("365")
+        self.window.input_days_back = QLineEdit("730")
         form_layout.addRow("Dni wstecz do weryfikacji:", self.window.input_days_back)
 
         # --- ZAMYKANIE SESJI ---
@@ -619,6 +785,21 @@ class BacktesterApp:
     def setup_tables(self):
         """Konfiguruje nagłówki i wygląd obu tabel w środkowym panelu (całkowicie z kodu)."""
         center_layout = QVBoxLayout(self.main_center_panel)
+
+        self.btn_show_dd = QPushButton("📉 Wykres Obsunięcia")
+        self.btn_show_dd.setStyleSheet("""
+            QPushButton {
+                background-color: #d32f2f; 
+                color: white; 
+                font-weight: bold; 
+                padding: 10px; 
+                border-radius: 6px;
+                margin-bottom: 5px;
+            }
+            QPushButton:hover { background-color: #b71c1c; }
+        """)
+        self.btn_show_dd.clicked.connect(self.show_drawdown_chart)
+        center_layout.addWidget(self.btn_show_dd)
 
         # 2. Tabela Podsumowująca (na górze)
         self.summary_table = QTableWidget()
@@ -838,8 +1019,44 @@ class BacktesterApp:
     def populate_summary(self, silnik, exec_time):
         """Wypełnia główną tabelę podsumowującą danymi z bota (lewa strona)."""
         tv_stats = silnik.get_summary_table()
+        
+        # =================================================================
+        # === NOWE METRYKI SZEFA (Drawdown, Średni Zysk, Recovery Factor) ===
+        # =================================================================
+        running_equity = 0.0
+        max_peak = 0.0
+        max_dd = 0.0
+        total_profit = 0.0
+        completed_trades = 0
+        
+        for trade in silnik.trade_history:
+            if trade.get('profit') is not None:
+                profit = float(trade['profit'])
+                running_equity += profit
+                total_profit += profit
+                completed_trades += 1
+                
+                # Szukamy historycznego szczytu kapitału
+                if running_equity > max_peak:
+                    max_peak = running_equity
+                    
+                # Liczymy obecny spadek względem szczytu
+                current_dd = max_peak - running_equity
+                if current_dd > max_dd:
+                    max_dd = current_dd
+                    
+        avg_profit = total_profit / completed_trades if completed_trades > 0 else 0.0
+        recovery_factor = total_profit / max_dd if max_dd > 0 else total_profit
+        
+        # Wstrzykujemy nowe metryki do tabeli
+        tv_stats["Maksumalne obsuniecie kapitalu"] = round(max_dd, 2)
+        tv_stats["Średni Zysk na Transakcję"] = round(avg_profit, 2)
+        tv_stats["Wskaźnik Odbudowy"] = round(recovery_factor, 2)
         tv_stats["Czas wykonania"] = f"{exec_time:.3f} s"
         
+        # =================================================================
+        # === RYSOWANIE TABELI I KOLOROWANIE ==============================
+        # =================================================================
         self.summary_table.setRowCount(len(tv_stats))
         for row_idx, (name, val) in enumerate(tv_stats.items()):
             item_name = QTableWidgetItem(name)
@@ -850,7 +1067,7 @@ class BacktesterApp:
             font.setBold(True)
             item_name.setFont(font)
             
-            # Kolorowanie
+            # Zaawansowane Kolorowanie
             if "Wygrane" in name and name != "Procent Wygranych":
                 item_name.setForeground(Qt.green); item_val.setForeground(Qt.green)
             elif "Straty" in name and not name.startswith("Serie") and name != "Aktualna Seria Strat":
@@ -858,15 +1075,26 @@ class BacktesterApp:
             elif "Serie po" in name or name == "Aktualna Seria Strat":
                 orange_color = QColor(255, 165, 0)
                 item_name.setForeground(orange_color); item_val.setForeground(orange_color)
-            elif name == "Zysk Netto":
+                
+            # Kolorowanie zysków szefa
+            elif name in ["Zysk Netto", "Średni Zysk na Transakcję", "Recovery Factor"]:
                 item_val.setFont(font)
-                item_val.setText(f"{val} $")
+                if name != "Recovery Factor":
+                    item_val.setText(f"{val} $")
                 try:
                     if float(val) > 0:
                         item_name.setForeground(Qt.green); item_val.setForeground(Qt.green)
                     elif float(val) < 0:
                         item_name.setForeground(Qt.red); item_val.setForeground(Qt.red)
                 except: pass
+                
+            # Drawdown zawsze zaznaczamy ostrzegawczym kolorem
+            elif name == "Max Drawdown (DD)":
+                item_val.setFont(font)
+                item_val.setText(f"{val} $")
+                alert_color = QColor(255, 100, 100) # Jasnoczerwony
+                item_name.setForeground(alert_color)
+                item_val.setForeground(alert_color)
             
             self.summary_table.setItem(row_idx, 0, item_name)
             self.summary_table.setItem(row_idx, 1, item_val)
