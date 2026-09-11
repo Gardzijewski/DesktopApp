@@ -384,51 +384,38 @@ class BacktesterApp:
         self.opt_thread.error_occurred.connect(self.on_optimization_error)
         
         self.opt_thread.start()
-    def show_drawdown_chart(self):
-        """Generuje profesjonalny wykres Underwater Curve dla zysku i drawdownu."""
+
+    def show_equity_chart(self):
+        """Generuje pojedynczy wykres krzywej całkowitego kapitału."""
         if not hasattr(self, 'silnik') or not self.silnik.trade_history:
             QMessageBox.warning(self.window, "Błąd", "Najpierw uruchom backtest, aby wygenerować dane!")
             return
 
-        
+        import matplotlib.pyplot as plt
 
-        equity = 0.0
-        max_peak = 0.0
-        dd_curve = []
-        equity_curve = []
+        # Pobieramy kapitał początkowy, z zabezpieczeniem w razie błędu
+        try:
+            equity = float(self.window.input_initial_capital.text())
+        except:
+            equity = 100000.0
 
-        # Rekonstrukcja krzywej kapitału i obsunięcia transakcja po transakcji
+        equity_curve = [equity] # Punkt startowy na wykresie
+
+        # Budowanie krzywej kapitału transakcja po transakcji
         for trade in self.silnik.trade_history:
             if trade.get('profit') is not None:
                 equity += float(trade['profit'])
-                if equity > max_peak:
-                    max_peak = equity
-                
-                current_dd = max_peak - equity
-                dd_curve.append(-current_dd) # Wartość ujemna, bo to zjazd w dół
                 equity_curve.append(equity)
 
-        if not dd_curve:
-            return
-
-        # Ustawienia stylu wykresu
+        # Ustawienia stylu i rysowanie
         plt.style.use('dark_background')
-        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
-        fig.canvas.manager.set_window_title('Analiza Ryzyka - Underwater Curve')
+        plt.figure(figsize=(10, 6))
+        plt.plot(equity_curve, color='#00e676', linewidth=2.5)
         
-        # Wykres 1: Kapitał całkowity
-        ax1.plot(equity_curve, color='#00e676', linewidth=2)
-        ax1.set_title("Krzywa Kapitału (Zysk rosnący od 0$)")
-        ax1.set_ylabel("Zysk Netto ($)")
-        ax1.grid(color='#2b2b36', linestyle='--', linewidth=0.5)
-
-        # Wykres 2: Drawdown (Wypełniony kolorem)
-        ax2.fill_between(range(len(dd_curve)), dd_curve, 0, color='#ff5252', alpha=0.5)
-        ax2.plot(dd_curve, color='#ff1744', linewidth=1.5)
-        ax2.set_title("Wykres Obsunięcia (Drawdown)")
-        ax2.set_xlabel("Numer Transakcji")
-        ax2.set_ylabel("Spadek od szczytu ($)")
-        ax2.grid(color='#2b2b36', linestyle='--', linewidth=0.5)
+        plt.title("Krzywa Aktualnego Kapitału", fontsize=14, fontweight='bold', pad=15)
+        plt.xlabel("Numer Transakcji")
+        plt.ylabel("Stan Konta ($)")
+        plt.grid(color='#2b2b36', linestyle='--', linewidth=0.5)
 
         plt.tight_layout()
         plt.show()
@@ -786,10 +773,10 @@ class BacktesterApp:
         """Konfiguruje nagłówki i wygląd obu tabel w środkowym panelu (całkowicie z kodu)."""
         center_layout = QVBoxLayout(self.main_center_panel)
 
-        self.btn_show_dd = QPushButton("📉 Wykres Obsunięcia")
+        self.btn_show_dd = QPushButton("📈 Pokaż Wykres Kapitału")
         self.btn_show_dd.setStyleSheet("""
             QPushButton {
-                background-color: #d32f2f; 
+                background-color: green; 
                 color: white; 
                 font-weight: bold; 
                 padding: 10px; 
@@ -799,7 +786,7 @@ class BacktesterApp:
             QPushButton:hover { background-color: #b71c1c; }
         """)
         self.btn_show_dd.clicked.connect(self.show_drawdown_chart)
-        center_layout.addWidget(self.btn_show_dd)
+        center_layout.addWidget(self.show_equity_chart)
 
         # 2. Tabela Podsumowująca (na górze)
         self.summary_table = QTableWidget()
