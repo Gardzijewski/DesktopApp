@@ -386,36 +386,87 @@ class BacktesterApp:
         self.opt_thread.start()
 
     def show_equity_chart(self):
-        """Generuje pojedynczy wykres krzywej całkowitego kapitału."""
+        """Generuje interaktywny wykres kapitału z podglądem daty po najechaniu myszką."""
         if not hasattr(self, 'silnik') or not self.silnik.trade_history:
             QMessageBox.warning(self.window, "Błąd", "Najpierw uruchom backtest, aby wygenerować dane!")
             return
 
         import matplotlib.pyplot as plt
 
-        # Pobieramy kapitał początkowy, z zabezpieczeniem w razie błędu
+        # Pobieramy kapitał początkowy
         try:
             equity = float(self.window.input_initial_capital.text())
         except:
             equity = 100000.0
 
-        equity_curve = [equity] # Punkt startowy na wykresie
+        equity_curve = [equity]
+        dates = ["Start"] # Lista przechowująca daty równolegle do kapitału
 
         # Budowanie krzywej kapitału transakcja po transakcji
         for trade in self.silnik.trade_history:
             if trade.get('profit') is not None:
                 equity += float(trade['profit'])
                 equity_curve.append(equity)
+                dates.append(trade['date']) # Pobieranie daty z historii
 
-        # Ustawienia stylu i rysowanie
+        # Ustawienia stylu
         plt.style.use('dark_background')
-        plt.figure(figsize=(10, 6))
-        plt.plot(equity_curve, color='#00e676', linewidth=2.5)
+        fig, ax = plt.subplots(figsize=(10, 6))
+        fig.canvas.manager.set_window_title('Analiza Ryzyka - Krzywa Kapitału')
         
-        plt.title("Krzywa Aktualnego Kapitału", fontsize=14, fontweight='bold', pad=15)
-        plt.xlabel("Numer Transakcji")
-        plt.ylabel("Stan Konta ($)")
-        plt.grid(color='#2b2b36', linestyle='--', linewidth=0.5)
+        # Rysowanie głównej linii (zapisujemy obiekt linii do zmiennej, by móc ją śledzić)
+        line, = ax.plot(equity_curve, color='#00e676', linewidth=2.5)
+        
+        ax.set_title("Krzywa Aktualnego Kapitału", fontsize=14, fontweight='bold', pad=15)
+        ax.set_xlabel("Numer Transakcji")
+        ax.set_ylabel("Stan Konta ($)")
+        ax.grid(color='#2b2b36', linestyle='--', linewidth=0.5)
+
+        # Tworzenie "dymka" z informacją (domyślnie ukrytego)
+        annot = ax.annotate(
+            "", xy=(0,0), xytext=(15, 15),
+            textcoords="offset points",
+            bbox=dict(boxstyle="round4,pad=0.5", fc="#22222b", ec="#3b82f6", lw=1.5),
+            color="white", fontsize=10, fontweight="bold",
+            arrowprops=dict(arrowstyle="->", color="#3b82f6")
+        )
+        annot.set_visible(False)
+
+        # Funkcja aktualizująca tekst w dymku na podstawie pozycji myszki
+        def update_annot(ind):
+            x, y = line.get_data()
+            index = ind["ind"][0] # Pobranie najbliższego punktu na wykresie
+            annot.xy = (x[index], y[index])
+            
+            text = f"Data: {dates[index]}\nKapitał: {y[index]:.2f} $"
+            annot.set_text(text)
+            
+            # --- ZABEZPIECZENIE PRZED WYCHODZENIEM ZA EKRAN ---
+            xlim = ax.get_xlim()
+            # Sprawdzamy, czy punkt jest w prawej połowie osi X
+            if x[index] > (xlim[0] + xlim[1]) / 2:
+                annot.set_position((-15, 15)) # Przesuwamy w lewo i do góry
+                annot.set_ha('right')         # Tekst przyciągnięty do prawej krawędzi
+            else:
+                annot.set_position((15, 15))  # Przesuwamy w prawo i do góry
+                annot.set_ha('left')          # Tekst przyciągnięty do lewej krawędzi
+
+        # Funkcja reagująca na ruch myszki po wykresie
+        def hover(event):
+            vis = annot.get_visible()
+            if event.inaxes == ax:
+                cont, ind = line.contains(event)
+                if cont:
+                    update_annot(ind)
+                    annot.set_visible(True)
+                    fig.canvas.draw_idle()
+                else:
+                    if vis:
+                        annot.set_visible(False)
+                        fig.canvas.draw_idle()
+
+        # Podpięcie naszego nasłuchiwacza do okna Matplotlib
+        fig.canvas.mpl_connect("motion_notify_event", hover)
 
         plt.tight_layout()
         plt.show()
@@ -783,10 +834,9 @@ class BacktesterApp:
                 border-radius: 6px;
                 margin-bottom: 5px;
             }
-            QPushButton:hover { background-color: #b71c1c; }
         """)
-        self.btn_show_dd.clicked.connect(self.show_drawdown_chart)
-        center_layout.addWidget(self.show_equity_chart)
+        self.btn_show_dd.clicked.connect(self.show_equity_chart)
+        center_layout.addWidget(self.btn_show_dd)
 
         # 2. Tabela Podsumowująca (na górze)
         self.summary_table = QTableWidget()
