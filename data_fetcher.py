@@ -200,13 +200,13 @@ class CTraderConnector(BaseInterface):
         self.is_live = is_live
         
         self.trendbar_periods = {
-            "5m": 5,    # M5
-            "10m": 6,   # M10
-            "15m": 7,   # M15
-            "30m": 8,   # M30
-            "1H": 9,    # H1
-            "4H": 10,   # H4
-            "1D": 12    # D1
+            "5m": 5,    
+            "10m": 6,   
+            "15m": 7,   
+            "30m": 8,   
+            "1H": 9,    
+            "4H": 10,   
+            "1D": 12    
         }
 
     def get_data_dir(self):
