@@ -1,9 +1,11 @@
+import asyncio
+import struct
+import ssl
 import pandas as pd
-from abc import ABC, abstractmethod
-from datetime import datetime, timedelta
-import requests
 import os
 import math
+from datetime import datetime, timedelta
+from abc import ABC, abstractmethod
 
 class BaseInterface(ABC):
     @abstractmethod
@@ -178,3 +180,193 @@ class CapitalConnector(BaseInterface):
             print(f"🚨 OSTRZEŻENIE: Nieoczekiwany błąd zapisu: {e}")
         
         return df_final.tail(total_required)
+
+
+
+from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoMessage
+from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+    ProtoOAApplicationAuthReq, ProtoOAApplicationAuthRes,
+    ProtoOAAccountAuthReq, ProtoOAAccountAuthRes,
+    ProtoOASymbolsListReq, ProtoOASymbolsListRes,
+    ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes
+)
+
+class CTraderConnector(BaseInterface):
+    def __init__(self, client_id: str, client_secret: str, account_id: str, access_token: str):
+        self.client_id = client_id
+        self.client_secret = client_secret
+        self.account_id = int(account_id)
+        self.access_token = access_token
+        
+        # Hardkodowane ID interwałów cTradera (omijamy problemy z importem Enumów)
+        self.trendbar_periods = {
+            "5m": 5,    # M5
+            "10m": 6,   # M10
+            "15m": 7,   # M15
+            "30m": 8,   # M30
+            "1H": 9,    # H1
+            "4H": 10,   # H4
+            "1D": 12    # D1
+        }
+
+    def get_data_dir(self):
+        if os.name == 'nt':
+            base_dir = os.getenv('APPDATA')
+        else:
+            base_dir = os.path.expanduser('~')
+        data_dir = os.path.join(base_dir, 'AutorskiBacktester', 'MarketData')
+        os.makedirs(data_dir, exist_ok=True)
+        return data_dir
+
+    # --- MECHANIZM WYSYŁANIA WIADOMOŚCI TCP ---
+    async def _send_msg(self, writer, payload_type, message):
+        proto_msg = ProtoMessage()
+        proto_msg.payloadType = payload_type
+        proto_msg.payload = message.SerializeToString()
+        data = proto_msg.SerializeToString()
+        
+        # cTrader wymaga 4-bajtowego prefiksu określającego długość paczki
+        writer.write(struct.pack('>I', len(data)) + data)
+        await writer.drain()
+
+    # --- MECHANIZM ODBIERANIA WIADOMOŚCI TCP ---
+    async def _read_msg(self, reader, expected_payload_type, response_class):
+        while True:
+            length_bytes = await reader.readexactly(4)
+            length = struct.unpack('>I', length_bytes)[0]
+            data = await reader.readexactly(length)
+            
+            proto_msg = ProtoMessage()
+            proto_msg.ParseFromString(data)
+            
+            # Wylapujemy blad autoryzacji / serwera
+            if proto_msg.payloadType in (50, 2142): 
+                raise ValueError(f"Odmowa dostępu! Sprawdź poprawność kluczy cTrader API.")
+                
+            if proto_msg.payloadType == expected_payload_type:
+                res = response_class()
+                res.ParseFromString(proto_msg.payload)
+                return res
+
+    def fetch_candles(self, symbol: str, timeframe: str, days_back: int) -> pd.DataFrame:
+        """Synchroniczna funkcja spinająca to dla naszego bota"""
+        return asyncio.run(self._fetch_async(symbol, timeframe, days_back))
+
+    async def _fetch_async(self, symbol: str, timeframe: str, days_back: int) -> pd.DataFrame:
+        print(f"🔄 [cTrader] Nawiązywanie bezpiecznego połączenia TLS dla {symbol} ({timeframe})...")
+        
+        to_timestamp = int(datetime.now().timestamp() * 1000)
+        from_timestamp = int((datetime.now() - timedelta(days=days_back)).timestamp() * 1000)
+        candles_data = []
+        
+        # Łączymy się natywnym gniazdem Pythona bezpośrednio z Demo API
+        context = ssl.create_default_context()
+        reader, writer = await asyncio.open_connection('demo.ctraderapi.com', 5035, ssl=context)
+        
+        try:
+            # 1. Autoryzacja Aplikacji
+            app_req = ProtoOAApplicationAuthReq(clientId=self.client_id, clientSecret=self.client_secret)
+            await self._send_msg(writer, 2100, app_req)
+            await self._read_msg(reader, 2101, ProtoOAApplicationAuthRes)
+            
+            # 2. Autoryzacja Konta (Token)
+            acc_req = ProtoOAAccountAuthReq(ctidTraderAccountId=self.account_id, accessToken=self.access_token)
+            await self._send_msg(writer, 2102, acc_req)
+            await self._read_msg(reader, 2103, ProtoOAAccountAuthRes)
+            
+            # 3. Wyszukanie ID Symbolu
+            sym_req = ProtoOASymbolsListReq(ctidTraderAccountId=self.account_id)
+            await self._send_msg(writer, 2114, sym_req)
+            sym_res = await self._read_msg(reader, 2115, ProtoOASymbolsListRes)
+            
+            symbol_id = None
+            avaiablem_list = []
+            
+            for sym in sym_res.symbol:
+                avaiablem_list.append(sym.symbolName)
+                if sym.symbolName.upper() == symbol.upper():
+                    symbol_id = sym.symbolId
+                    break
+                    
+            if symbol_id is None:
+                print("\n--- 🔎 DOSTĘPNE SYMBOLE W IC TRADING (PIERWSZE 200) ---")
+                print(avaiablem_list[:200])
+                raise ValueError(f"Nie znaleziono symbolu '{symbol}'. Zobacz czarne okno konsoli, wypisałem tam listę dostępnych nazw!")
+
+            # 4. Pobieranie Świec (Trendbars)
+            period = self.trendbar_periods.get(timeframe, 9) # Domyślnie 1H
+            bars_req = ProtoOAGetTrendbarsReq(
+                ctidTraderAccountId=self.account_id,
+                fromTimestamp=from_timestamp,
+                toTimestamp=to_timestamp,
+                period=period,
+                symbolId=symbol_id
+            )
+            await self._send_msg(writer, 2137, bars_req)
+            bars_res = await self._read_msg(reader, 2138, ProtoOAGetTrendbarsRes)
+            
+            # 5. Konwersja danych na format bota
+            for bar in bars_res.trendbar:
+                bar_time = datetime.fromtimestamp(bar.utcTimestampInMinutes * 60)
+                divisor = 100000.0 
+                low = bar.low / divisor
+                open_p = low + (bar.deltaOpen / divisor)
+                close_p = low + (bar.deltaClose / divisor)
+                high = low + (bar.deltaHigh / divisor)
+                
+                candles_data.append({
+                    "Date": bar_time,
+                    "Open": open_p,
+                    "High": high,
+                    "Low": low,
+                    "Close": close_p,
+                    "Volume": bar.volume
+                })
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+        if not candles_data:
+            print("⚠️ [cTrader] Brak danych (Giełda mogła być zamknięta w tym okresie).")
+            return pd.DataFrame()
+            
+        df = pd.DataFrame(candles_data)
+        df.set_index("Date", inplace=True)
+        df.sort_index(inplace=True)
+        
+        print(f"✅ [cTrader] Pobrano {len(df)} świec dla {symbol}.")
+        return df
+
+    def get_all_symbols(self) -> list:
+        """Pobiera pełną listę symboli z serwera dla Autocomplete"""
+        return asyncio.run(self._get_symbols_async())
+
+    async def _get_symbols_async(self) -> list:
+        print("🔄 [cTrader] Pobieranie listy symboli dla podpowiedzi...")
+        import ssl
+        context = ssl.create_default_context()
+        reader, writer = await asyncio.open_connection('demo.ctraderapi.com', 5035, ssl=context)
+        
+        try:
+            # Autoryzacja
+            app_req = ProtoOAApplicationAuthReq(clientId=self.client_id, clientSecret=self.client_secret)
+            await self._send_msg(writer, 2100, app_req)
+            await self._read_msg(reader, 2101, ProtoOAApplicationAuthRes)
+            
+            acc_req = ProtoOAAccountAuthReq(ctidTraderAccountId=self.account_id, accessToken=self.access_token)
+            await self._send_msg(writer, 2102, acc_req)
+            await self._read_msg(reader, 2103, ProtoOAAccountAuthRes)
+            
+            # Pobieranie listy
+            sym_req = ProtoOASymbolsListReq(ctidTraderAccountId=self.account_id)
+            await self._send_msg(writer, 2114, sym_req)
+            sym_res = await self._read_msg(reader, 2115, ProtoOASymbolsListRes)
+            
+            # Zwracamy posortowaną alfabetycznie listę
+            return sorted([sym.symbolName for sym in sym_res.symbol])
+        except Exception as e:
+            print(f"❌ Błąd pobierania symboli: {e}")
+            return []
+        finally:
+            writer.close()
+            await writer.wait_closed()

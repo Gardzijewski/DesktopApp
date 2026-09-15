@@ -94,8 +94,8 @@ class OptimizerWorker(QThread):
                 tester.backtest()
                 
                 # Ręczne wyliczanie precyzyjnych statystyk bezpośrednio z historii transakcji
-                running_equity = 0.0
-                max_peak = 0.0
+                init_cap = float(self.base_settings.get('initial_capital', 100000))
+                running_profit = 0.0
                 max_dd = 0.0
                 total_profit = 0.0
                 completed_trades = 0
@@ -105,7 +105,7 @@ class OptimizerWorker(QThread):
                 for trade in tester.trade_history:
                     if trade.get('profit') is not None:
                         profit = float(trade['profit'])
-                        running_equity += profit
+                        running_profit += profit
                         total_profit += profit
                         completed_trades += 1
                         
@@ -114,17 +114,13 @@ class OptimizerWorker(QThread):
                         elif profit < 0:
                             czerwone += 1
                             
-                        # Liczymy drawdown dokładnie tak samo, jak robi to główny panel
-                        if running_equity > max_peak:
-                            max_peak = running_equity
+                        # NOWA LOGIKA: Sprawdzamy tylko spadki poniżej kapitału początkowego
+                        current_balance = init_cap + running_profit
+                        if current_balance < init_cap:
+                            current_drop = init_cap - current_balance
+                            if current_drop > max_dd:
+                                max_dd = current_drop
                             
-                        current_dd = max_peak - running_equity
-                        if current_dd > max_dd:
-                            max_dd = current_dd
-                            
-                # Pobranie kapitału z ustawień
-                init_cap = float(self.base_settings.get('initial_capital', 100000))
-                
                 # Złożenie ostatecznych metryk
                 final_capital = init_cap + total_profit
                 dd_pct = (max_dd / init_cap) * 100 if init_cap > 0 else 0
@@ -298,10 +294,10 @@ class BacktesterApp:
         self.opt_results_table.setColumnCount(7) 
         self.opt_results_table.setHorizontalHeaderLabels([
             "Kapitał Początkowy", 
-            "maksymalne obsuniecie w procentach od kapitalu poczatkowego", 
+            "Max obsuniecie od kapitalu poczatkowego", 
             "Średni Zysk", 
             "Win Rate", 
-            "Stosunek (Zielone / Czerwone)",
+            "Stosunek (Zielone / Czerwone) i tp/sl",
             "Kapitał Końcowy", 
             "Kopiuj ustawienia"
         ])
@@ -318,14 +314,27 @@ class BacktesterApp:
         """Zbiera dane z UI i odpala wątek Optuny"""
         # 1. Zbieranie bazy (musimy mieć połączonego connectora)
         if not hasattr(self, 'connector') or self.connector is None:
-            # Szybka autoryzacja z lewego panelu, jeśli użytkownik nie odpalał zwykłego bota
-            email = self.input_email.text().strip()
-            api_key = self.input_api_key.text().strip()
-            password = self.input_password.text().strip()
-            if not email or not api_key:
-                QMessageBox.warning(self.window, "Błąd", "Wypełnij dane API w 'Ustawienia Strategii'!")
-                return
-            self.connector = CapitalConnector(api_key, password, email)
+            provider = self.window.combo_provider.currentText()
+            
+            if provider == "Capital":
+                email = self.window.input_email.text().strip()
+                api_key = self.window.input_api_key.text().strip()
+                password = self.window.input_password.text().strip()
+                if not email or not api_key:
+                    QMessageBox.warning(self.window, "Błąd", "Wypełnij dane API w lewym panelu!")
+                    return
+                self.connector = CapitalConnector(api_key, password, email)
+                
+            elif provider == "cTrader":
+                client_id = self.window.input_client_id.text().strip()
+                client_secret = self.window.input_client_secret.text().strip()
+                account_id = self.window.input_account_id.text().strip()
+                token = self.window.input_access_token.text().strip()
+                if not client_id or not token:
+                    QMessageBox.warning(self.window, "Błąd", "Wypełnij klucze cTrader w lewym panelu!")
+                    return
+                from data_fetcher import CTraderConnector
+                self.connector = CTraderConnector(client_id, client_secret, account_id, token)
             
         try:
             base_settings = get_settings(self.window)
@@ -485,7 +494,7 @@ class BacktesterApp:
         self.btn_start_opt.setEnabled(True)
 
     def on_optimization_finished(self, results):
-        """Wyświetla TOP 10 po zakończeniu pracy QThread"""
+        """Wyświetla TOP 20 po zakończeniu pracy QThread"""
         self.btn_start_opt.setText("🤖 URUCHOM SZTUCZNĄ INTELIGENCJĘ")
         self.btn_start_opt.setEnabled(True)
         self.opt_progress.setValue(self.opt_progress.maximum())
@@ -511,9 +520,28 @@ class BacktesterApp:
             item_wr = QTableWidgetItem(f"{res.get('full_win_rate', 0):.2f} %")
             item_wr.setTextAlignment(Qt.AlignCenter)
             
-            # 5. Stosunek TP / SL
-            item_tpsl = QTableWidgetItem(str(res.get('full_tp_sl', '-')))
-            item_tpsl.setTextAlignment(Qt.AlignCenter)
+            # 5. Stosunek (ZIELONE / CZERWONE i TP/SL) za pomocą HTML
+            wl_str = str(res.get('full_tp_sl', '-'))
+            zielone, czerwone = wl_str.split(" / ") if " / " in wl_str else ("-", "-")
+            
+            tp = res['params'].get('take_profit', self.window.input_take_profit.text())
+            sl = res['params'].get('stop_loss', self.window.input_stop_loss.text())
+            
+            html_text = f"""
+            <div style='text-align: center;'>
+                <span style='color: #00e676; font-weight: bold; font-size: 14px;'>{zielone}</span>
+                <span style='color: #9ca3af; font-weight: bold; font-size: 14px;'> / </span>
+                <span style='color: #ff4444; font-weight: bold; font-size: 14px;'>{czerwone}</span>
+                <span style='color: #9ca3af; font-size: 13px;'> &nbsp; i &nbsp; </span>
+                <span style='color: #3b82f6; font-weight: bold; font-size: 13px;'>{tp}% / {sl}%</span>
+            </div>
+            """
+            lbl_tpsl = QLabel(html_text)
+            lbl_tpsl.setAlignment(Qt.AlignCenter)
+            
+            dummy_item = QTableWidgetItem() # Pusta komórka jako "stelaż" dla HTML
+            # Przypinamy ukryte dane parametrów (zabezpieczenie dla funkcji kopiowania)
+            dummy_item.setData(Qt.UserRole, res.get('params', {})) 
             
             # 6. Kapitał Końcowy (Pogrubiony, zielony jeśli wyższy niż początkowy)
             final_cap = res.get('full_final_cap', 0)
@@ -532,12 +560,15 @@ class BacktesterApp:
             btn_copy.setCursor(Qt.PointingHandCursor)
             btn_copy.clicked.connect(lambda checked, p=res['params']: self.apply_optimized_settings(p))
 
-            # Ustawienie 7 elementów
+            # Ustawienie 7 elementów (zmieniony indeks nr 4)
             self.opt_results_table.setItem(row, 0, item_init)
             self.opt_results_table.setItem(row, 1, item_dd)
             self.opt_results_table.setItem(row, 2, item_avg)
             self.opt_results_table.setItem(row, 3, item_wr)
-            self.opt_results_table.setItem(row, 4, item_tpsl)
+            
+            self.opt_results_table.setItem(row, 4, dummy_item)
+            self.opt_results_table.setCellWidget(row, 4, lbl_tpsl)
+            
             self.opt_results_table.setItem(row, 5, item_final)
             self.opt_results_table.setCellWidget(row, 6, btn_copy)
             
@@ -666,37 +697,91 @@ class BacktesterApp:
             lbl.setObjectName("sectionHeader")
             return lbl
 
-        # --- LOGOWANIE ---
+        # --- USTAWIENIA GŁÓWNE I WYBÓR DOSTAWCY ---
         form_layout.addRow(create_header("DANE LOGOWANIA"))
+        
+        self.window.combo_provider = QComboBox()
+        self.window.combo_provider.addItems(["Capital", "cTrader"])
+        form_layout.addRow("Dostawca danych:", self.window.combo_provider)
 
+        # --- KONTENER: CAPITAL ---
+        self.capital_widget = QWidget()
+        cap_layout = QFormLayout(self.capital_widget)
+        cap_layout.setContentsMargins(0, 0, 0, 0)
+        
         self.window.input_email = QLineEdit()
         self.window.input_email.setPlaceholderText("Wpisz email z Capital...")
-        form_layout.addRow("Adres Email:", self.window.input_email)
-
         self.window.input_api_key = QLineEdit()
         self.window.input_api_key.setEchoMode(QLineEdit.Password)
         self.window.input_api_key.setPlaceholderText("Wpisz klucz API...")
-        form_layout.addRow("Klucz API:", self.window.input_api_key)
-
         self.window.input_password = QLineEdit()
         self.window.input_password.setEchoMode(QLineEdit.Password)
         self.window.input_password.setPlaceholderText("Wpisz hasło...")
-        form_layout.addRow("Hasło:", self.window.input_password)
-
-        # --- USTAWIENIA GŁÓWNE ---
-        form_layout.addRow(create_header("USTAWIENIA STRATEGII"))
         
-        self.window.combo_provider = QComboBox()
-        self.window.combo_provider.addItems(["Capital"])
-        form_layout.addRow("Dostawca danych:", self.window.combo_provider)
+        cap_layout.addRow("Adres Email:", self.window.input_email)
+        cap_layout.addRow("Klucz API:", self.window.input_api_key)
+        cap_layout.addRow("Hasło:", self.window.input_password)
+
+        # --- KONTENER: CTRADER ---
+        self.ctrader_widget = QWidget()
+        ctr_layout = QFormLayout(self.ctrader_widget)
+        ctr_layout.setContentsMargins(0, 0, 0, 0)
+        
+        self.window.input_client_id = QLineEdit()
+        self.window.input_client_id.setPlaceholderText("Client ID z Open API...")
+        self.window.input_client_secret = QLineEdit()
+        self.window.input_client_secret.setEchoMode(QLineEdit.Password)
+        self.window.input_client_secret.setPlaceholderText("Client Secret...")
+        self.window.input_account_id = QLineEdit()
+        self.window.input_account_id.setPlaceholderText("Numer konta (Account ID)...")
+        self.window.input_access_token = QLineEdit()
+        self.window.input_access_token.setEchoMode(QLineEdit.Password)
+        self.window.input_access_token.setPlaceholderText("Access Token...")
+        
+        ctr_layout.addRow("Client ID:", self.window.input_client_id)
+        ctr_layout.addRow("Client Secret:", self.window.input_client_secret)
+        ctr_layout.addRow("Account ID:", self.window.input_account_id)
+        ctr_layout.addRow("Access Token:", self.window.input_access_token)
+
+        form_layout.addRow(self.capital_widget)
+        form_layout.addRow(self.ctrader_widget)
+        self.ctrader_widget.setVisible(False) # Domyślnie ukrywamy cTrader
+
+        # --- LOGIKA PRZEŁĄCZANIA WIZUALNEGO ---
+        def toggle_provider(provider_name):
+            if provider_name == "Capital":
+                self.capital_widget.setVisible(True)
+                self.ctrader_widget.setVisible(False)
+            else:
+                self.capital_widget.setVisible(False)
+                self.ctrader_widget.setVisible(True)
+                
+        self.window.combo_provider.currentTextChanged.connect(toggle_provider)
+
+        # Reszta ustawień (Interwał) zostaje poniżej...
+        form_layout.addRow(create_header("USTAWIENIA STRATEGII"))
 
         self.window.combo_timeframe = QComboBox()
         self.window.combo_timeframe.addItems(["5m", "10m", "15m", "30m", "1H", "4H"])
         self.window.combo_timeframe.setCurrentText("1H")
         form_layout.addRow("Interwał (Timeframe):", self.window.combo_timeframe)
 
+        # --- Zmiana na pole z przyciskiem podpowiedzi ---
+        symbol_layout = QHBoxLayout()
+        symbol_layout.setContentsMargins(0, 0, 0, 0)
+        
         self.window.input_symbol = QLineEdit("US100")
-        form_layout.addRow("Symbol rynkowy:", self.window.input_symbol)
+        
+        self.btn_fetch_symbols = QPushButton("🔄")
+        self.btn_fetch_symbols.setFixedWidth(40)
+        self.btn_fetch_symbols.setToolTip("Pobierz listę rynków z cTrader")
+        self.btn_fetch_symbols.setStyleSheet("background-color: #3b82f6; font-size: 16px; border-radius: 4px;")
+        self.btn_fetch_symbols.clicked.connect(self.load_symbols_to_autocomplete)
+        
+        symbol_layout.addWidget(self.window.input_symbol)
+        symbol_layout.addWidget(self.btn_fetch_symbols)
+        
+        form_layout.addRow("Symbol rynkowy:", symbol_layout)
 
         self.window.combo_candle_count = QComboBox()
         self.window.combo_candle_count.addItems(["1 świeca", "2 świece", "3 świece", "4 świece", "5 świec", "6 świec"])
@@ -1066,27 +1151,35 @@ class BacktesterApp:
         total_profit = 0.0
         completed_trades = 0
         
+        try:
+            init_cap = float(self.window.input_initial_capital.text())
+        except:
+            init_cap = 100000.0
+
+        running_profit = 0.0
+        max_dd = 0.0
+        total_profit = 0.0
+        completed_trades = 0
+        
         for trade in silnik.trade_history:
             if trade.get('profit') is not None:
                 profit = float(trade['profit'])
-                running_equity += profit
+                running_profit += profit
                 total_profit += profit
                 completed_trades += 1
                 
-                # Szukamy historycznego szczytu kapitału
-                if running_equity > max_peak:
-                    max_peak = running_equity
-                    
-                # Liczymy obecny spadek względem szczytu
-                current_dd = max_peak - running_equity
-                if current_dd > max_dd:
-                    max_dd = current_dd
+                # NOWA LOGIKA SZEFÓW: Mierzymy tylko głębokość straty własnych pieniędzy
+                current_balance = init_cap + running_profit
+                if current_balance < init_cap:
+                    current_drop = init_cap - current_balance
+                    if current_drop > max_dd:
+                        max_dd = current_drop
                     
         avg_profit = total_profit / completed_trades if completed_trades > 0 else 0.0
         recovery_factor = total_profit / max_dd if max_dd > 0 else total_profit
         
         # Wstrzykujemy nowe metryki do tabeli
-        tv_stats["Maksumalne obsuniecie kapitalu"] = round(max_dd, 2)
+        tv_stats["Maksumalne obsuniecie kapitalu"] = f"{(max_dd / init_cap * 100):.2f} %"
         tv_stats["Średni Zysk na Transakcję"] = round(avg_profit, 2)
         tv_stats["Wskaźnik Odbudowy"] = round(recovery_factor, 2)
         tv_stats["Czas wykonania"] = f"{exec_time:.3f} s"
@@ -1126,9 +1219,8 @@ class BacktesterApp:
                 except: pass
                 
             # Drawdown zawsze zaznaczamy ostrzegawczym kolorem
-            elif name == "Max Drawdown (DD)":
+            elif name == "Maksumalne obsuniecie kapitalu" or name == "Max Drawdown (DD)":
                 item_val.setFont(font)
-                item_val.setText(f"{val} $")
                 alert_color = QColor(255, 100, 100) # Jasnoczerwony
                 item_name.setForeground(alert_color)
                 item_val.setForeground(alert_color)
@@ -1195,17 +1287,28 @@ class BacktesterApp:
 
     def run_backtest(self):
         """Pobiera dane, odpala bota i wyświetla wyniki."""
-        email = self.window.input_email.text().strip()
-        api_key = self.window.input_api_key.text().strip()
-        password = self.window.input_password.text().strip()
-
-        if not email or not api_key or not password:
-            QMessageBox.warning(self.window, "Błąd Logowania", "Wypełnij wszystkie 3 pola (Email, Klucz API, Hasło)!")
-            return
+        provider = self.window.combo_provider.currentText()
         
-        self.save_credentials(email, api_key, password)
-
-        self.connector = CapitalConnector(api_key,password,email)
+        if provider == "Capital":
+            email = self.window.input_email.text().strip()
+            api_key = self.window.input_api_key.text().strip()
+            password = self.window.input_password.text().strip()
+            if not email or not api_key or not password:
+                QMessageBox.warning(self.window, "Błąd Logowania", "Wypełnij dane dla Capital!")
+                return
+            self.save_credentials(email, api_key, password)
+            self.connector = CapitalConnector(api_key, password, email)
+            
+        elif provider == "cTrader":
+            client_id = self.window.input_client_id.text().strip()
+            client_secret = self.window.input_client_secret.text().strip()
+            account_id = self.window.input_account_id.text().strip()
+            token = self.window.input_access_token.text().strip()
+            if not client_id or not token:
+                QMessageBox.warning(self.window, "Błąd Logowania", "Wypełnij klucze dla cTrader Open API!")
+                return
+            from data_fetcher import CTraderConnector
+            self.connector = CTraderConnector(client_id, client_secret, account_id, token)
 
         try:
             settings = get_settings(self.window)
@@ -1304,6 +1407,63 @@ class BacktesterApp:
             )
             # Przerzucamy użytkownika od razu na pierwszą zakładkę z załadowanymi danymi
             self.tabs.setCurrentIndex(0)
+
+    def load_symbols_to_autocomplete(self):
+        """Pobiera symbole i doczepia mechanizm podpowiadania do QLineEdit"""
+        from PySide6.QtWidgets import QCompleter # Importujemy brakujący moduł
+        
+        provider = self.window.combo_provider.currentText()
+        if provider != "cTrader":
+            QMessageBox.information(self.window, "Info", "Pobieranie symboli działa obecnie tylko dla cTrader.")
+            return
+            
+        client_id = self.window.input_client_id.text().strip()
+        client_secret = self.window.input_client_secret.text().strip()
+        account_id = self.window.input_account_id.text().strip()
+        token = self.window.input_access_token.text().strip()
+        
+        if not client_id or not token:
+            QMessageBox.warning(self.window, "Błąd", "Najpierw uzupełnij klucze cTrader po lewej stronie!")
+            return
+            
+        self.btn_fetch_symbols.setText("⏳")
+        self.btn_fetch_symbols.setEnabled(False)
+        QApplication.processEvents() # Wymusza odświeżenie UI (żeby przycisk zmienił się w klepsydrę)
+        
+        try:
+            from data_fetcher import CTraderConnector
+            connector = CTraderConnector(client_id, client_secret, account_id, token)
+            symbols = connector.get_all_symbols()
+            
+            if symbols:
+                # Tworzymy podpowiadarkę
+                completer = QCompleter(symbols)
+                completer.setCaseSensitivity(Qt.CaseInsensitive) # Nie reaguje na wielkość liter (u = U)
+                
+                # Ustawiamy styl rozwijanej listy pod ciemny motyw
+                completer.popup().setStyleSheet("""
+                    QListView {
+                        background-color: #22222b;
+                        color: white;
+                        border: 1px solid #3b82f6;
+                    }
+                    QListView::item:selected {
+                        background-color: #3b82f6;
+                    }
+                """)
+                
+                # Podpinamy pod nasze pole tekstowe
+                self.window.input_symbol.setCompleter(completer)
+                self.window.input_symbol.clear()
+                self.window.input_symbol.setPlaceholderText("Zacznij pisać (np. US...)")
+                QMessageBox.information(self.window, "Gotowe!", f"Zassano {len(symbols)} symboli. Zacznij pisać w polu!")
+            else:
+                QMessageBox.warning(self.window, "Błąd", "Nie udało się pobrać listy. Sprawdź klucze i konsolę.")
+        except Exception as e:
+            QMessageBox.critical(self.window, "Krytyczny Błąd", f"Wystąpił błąd:\n{str(e)}")
+        finally:
+            self.btn_fetch_symbols.setText("🔄")
+            self.btn_fetch_symbols.setEnabled(True)
 
 def main():
     app = QApplication(sys.argv)

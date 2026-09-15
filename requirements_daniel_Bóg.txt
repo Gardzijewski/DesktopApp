@@ -5,3 +5,4 @@ pyqtdarktheme
 numba
 optuna
 matplotlib
+ctrader-open-api
