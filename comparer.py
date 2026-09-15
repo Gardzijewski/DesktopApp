@@ -15,7 +15,6 @@ class Comparer:
             best_match_py_trade = None
             
             tv_date_str = str(tv_trade["Data i godzina"]).strip()
-            # Wyciągamy samą datę (dzień) z pełnego stringa
             tv_day = tv_date_str.split(" ")[0] if " " in tv_date_str else tv_date_str
             tv_signal = str(tv_trade.get("Sygnał", "")).strip()
             tv_type = str(tv_trade.get("Typ", "")).strip()
@@ -38,19 +37,14 @@ class Comparer:
                 except:
                     pass
 
-                # PRIORYTET 1: Idealne dopasowanie (Czas co do minuty + Tolerancja Ceny)
                 if is_exact_time and price_match:
                     found_exact_match = True
                     best_match_py_trade = py_trade
                     break 
                 
-                # PRIORYTET 2: Ten sam dzień i ten sam SYGNAŁ (np. "Zamknij Kupno")
-                # Bot wykonał akcję, ale ze względu na SL/TP stało się to o innej godzinie lub cenie.
-                # Nie zmieniamy 'found_exact_match' na True (to wciąż błąd), ale zapisujemy bota do wyświetlenia.
                 elif is_same_day and is_same_signal and not found_exact_match:
                     best_match_py_trade = py_trade
                     
-                # PRIORYTET 3: Fallback dla wciąż otwartych pozycji z TV (gdzie czas podmieniono przy eksporcie)
                 elif is_same_day and price_match and ("Otwarta" in tv_signal or "Otwarta" in tv_type):
                     found_exact_match = True
                     best_match_py_trade = py_trade
@@ -71,7 +65,6 @@ class Comparer:
                         "qty": tv_trade["Wielkosc ilosc"],
                         "profit": profit_val
                     },
-                    # Jeśli nie znalazł nawet po dniu/sygnale, wrzuci None ("BRAK AKCJI BOTA")
                     "bot": best_match_py_trade 
                 })
 
@@ -82,22 +75,17 @@ class Comparer:
     def PrepareFile(self, file_name):
         file = pd.read_csv(file_name, sep=',', encoding="UTF-8")
         
-        # 1. Pancerne szukanie nagłówków kolumn niezależnie od waluty i języka z TV
-        # Używamy .lower(), aby ignorować wielkość liter. 
-        # Szukamy "zysk", "profit" lub "pnl netto" (celowo unikając kolumny "Skumulowany PnL")
         zysk_col = next((col for col in file.columns if any(keyword in col.lower() for keyword in ["zysk", "profit", "pnl netto"])), None)
         cena_col = next((col for col in file.columns if "cena" in col.lower() or "price" in col.lower()), "Cena USD")
         wielkosc_col = next((col for col in file.columns if any(k in col.lower() for k in ["wielkość (ilość)", "contracts", "qty"])), "Wielkość (ilość)")
         
-        # 2. Czyszczenie wartości zysku (zamiana przecinków na kropki, usuwanie spacji i liter walut)
         zysk_series = pd.Series([None]*len(file))
         if zysk_col:
             clean_zysk = file[zysk_col].astype(str)
-            clean_zysk = clean_zysk.str.replace(',', '.')  # Zabezpieczenie przed polskim formatem liczbowym
-            clean_zysk = clean_zysk.str.replace(r'[^\d.-]', '', regex=True) # Zostawiamy tylko cyfry, minus i kropkę
+            clean_zysk = clean_zysk.str.replace(',', '.') 
+            clean_zysk = clean_zysk.str.replace(r'[^\d.-]', '', regex=True) 
             zysk_series = pd.to_numeric(clean_zysk, errors='coerce')
         
-        # Formatujemy na czysty tekst YYYY-MM-DD HH:MM
         formatted_dates = pd.to_datetime(file["Data i godzina"]).dt.strftime("%Y-%m-%d %H:%M")
         
         df = pd.DataFrame(
@@ -108,11 +96,10 @@ class Comparer:
                 "Sygnał" : file["Sygnał"],
                 "Cena" : file[cena_col],
                 "Wielkosc ilosc" : file[wielkosc_col],
-                "Zysk USD": zysk_series # Nazwa wewnętrzna klucza zostaje, reszta logiki jest na niej oparta
+                "Zysk USD": zysk_series
             }
         )
         
-        # Sortowanie od najnowszej do najstarszej
         df = df.sort_values(by=["Data i godzina", "Typ"], ascending=[False, False])
         df = df.reset_index(drop=True)
         

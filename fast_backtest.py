@@ -30,7 +30,6 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
     eod_loses = 0
     white_candles = 0
 
-    # Zmienne do trzymania kanału w pamięci bota
     active_channel_top = np.nan
     active_channel_bot = np.nan
     channel_candles_left = 0
@@ -50,7 +49,6 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
         just_opened_long = False
         just_opened_short = False
 
-        # === DYNAMICZNE BUDOWANIE KANAŁU (Zamiast Pandas) ===
         if hour == start_hour and minute == start_minute:
             already_opened_this_channel = False
             second_opened_this_channel = False
@@ -58,22 +56,21 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
             if i >= candle_count:
                 c_top = -999999.0
                 c_bot = 999999.0
-                # Cofamy się o 'candle_count' świec
                 for j in range(1, candle_count + 1):
                     lookback_idx = i - j
                     if use_body:
-                        c_max = max(data[lookback_idx, 5], data[lookback_idx, 6]) # Max Open/Close
-                        c_min = min(data[lookback_idx, 5], data[lookback_idx, 6]) # Min Open/Close
+                        c_max = max(data[lookback_idx, 5], data[lookback_idx, 6]) 
+                        c_min = min(data[lookback_idx, 5], data[lookback_idx, 6]) 
                     else:
-                        c_max = data[lookback_idx, 7] # High
-                        c_min = data[lookback_idx, 8] # Low
+                        c_max = data[lookback_idx, 7] 
+                        c_min = data[lookback_idx, 8] 
                     
                     if c_max > c_top: c_top = c_max
                     if c_min < c_bot: c_bot = c_min
                 
                 active_channel_top = c_top
                 active_channel_bot = c_bot
-                channel_candles_left = time_limit + 1 # Utrzymujemy kanał przez X świec
+                channel_candles_left = time_limit + 1 
 
         # Wygaśnięcie kanału
         if channel_candles_left > 0:
@@ -306,9 +303,6 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
                     actual_entry_2 = 0.0
                     transaction_status = 0
 
-        # =======================================================
-        # === AKTUALIZACJA DRAWDOWNU (SAM DÓŁ PĘTLI FOR) ========
-        # =======================================================
         if net_profit > max_peak:
             max_peak = net_profit
         
@@ -316,17 +310,14 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
         if current_dd > max_drawdown:
             max_drawdown = current_dd
 
-    # === PODSUMOWANIE PO PĘTLI ===
     total_trades = main_wins + double_wins + main_loses + double_loses
     win_rate = 0.0
     if total_trades != 0:        
         win_rate = ((main_wins + double_wins) / total_trades) * 100.0 
 
-    # ZWRACAMY 4 PARAMETRY, DODANO MAX_DRAWDOWN
     return net_profit, total_trades, win_rate, max_drawdown
 
 class FastBacktester:
-    # Pobieramy CZYSTĄ macierz NumPy od razu z Optuny, zero operacji na Pandas!
     def __init__(self, core_matrix, settings:dict):
         self.core = core_matrix       
         self.settings = settings.copy()
@@ -357,7 +348,6 @@ class FastBacktester:
         self.multiplier_4 = float(settings['multiplier_4'])
         self.multiplier_5 = float(settings['multiplier_5'])
 
-        # Obliczanie czasu wygasania kanału
         if self.settings["timeframe"] == "5m": self.time_limit = self.channel_duration//5
         elif self.settings["timeframe"] == "10m": self.time_limit = self.channel_duration//10
         elif self.settings["timeframe"] == "15m": self.time_limit = self.channel_duration//15
@@ -367,7 +357,6 @@ class FastBacktester:
         else: self.time_limit = 1
 
     def backtest(self):
-        # Odpalenie samej Numby, żadnego Pandas w pętli!
         self.net_profit, self.total_trades, self.win_rate,self.max_drawdown = faster_loop(
             self.core,
             self.start_hour,

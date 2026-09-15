@@ -1,9 +1,8 @@
 import optuna
 import pandas as pd
 import logging
-from fast_backtest import FastBacktester  # Używamy Twojego superszybkiego silnika
+from fast_backtest import FastBacktester
 
-# Wyłączenie logów Optuny w konsoli (żeby nie śmiecić)
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
 import optuna
@@ -35,12 +34,9 @@ class StrategyOptimizer:
         except Exception:
             return -999999.0
 
-        # === TWARDY SYSTEM KAR ===
-        # Zmieniono z 0 na -999999.0! Teraz AI wyrzuca je do śmieci, a nie traktuje jako remis
         if total_trades < self.min_trades:
             return -999999.0 
 
-        # === ZAPISYWANIE DANYCH DLA TABELI ===
         avg_profit = net_profit / total_trades if total_trades > 0 else 0
         
         trial.set_user_attr("total_trades", total_trades)
@@ -49,8 +45,6 @@ class StrategyOptimizer:
         trial.set_user_attr("net_profit", net_profit)
         trial.set_user_attr("avg_profit", avg_profit)
         
-        # === CEL SZEFA ===
-        # Algorytm będzie szukał strategii z największym zyskiem na 1 transakcję
         return avg_profit 
 
     def run_optimization(self, progress_callback=None):

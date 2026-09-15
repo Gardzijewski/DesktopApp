@@ -69,7 +69,6 @@ class Backtester:
         self.channel_bottom = None
         self.already_opened_this_channel = False
         
-        # === IDENTYFIKATORY TRANSKACJI ===
         self.global_trade_id = 0
         self.main_trade_id = None
         self.second_trade_id = None
@@ -77,7 +76,6 @@ class Backtester:
     def _log_trade(self, t_id, t_type, signal, date_obj, price, qty, open_price, close_price, high_price, low_price, profit=None):
         """Zapisuje transakcje w 100% z nazewnictwem TradingView z flagą Shredder Bar"""
         
-        # Pancerne sprawdzenie, czy w momencie zapisu trwa żółta świeca
         is_shredded = getattr(self, 'trade_was_shredded', False)
         
         self.trade_history.append({
@@ -96,7 +94,6 @@ class Backtester:
         })
 
     def backtest(self):
-        # tworzenie kanalu
         self.df['Channel_Top'] = None
         self.df['Channel_Bottom'] = None
 
@@ -114,7 +111,6 @@ class Backtester:
         self.df.loc[is_filtered, 'Channel_Top'] = channel_top
         self.df.loc[is_filtered, 'Channel_Bottom'] = channel_bottom
     
-        # wyznaczanie calego kanalu
         if self.settings["timeframe"] == "5m":
             time_limit = self.channel_duration//5
         elif self.settings["timeframe"] == "10m":
@@ -188,14 +184,12 @@ class Backtester:
                         
                         lot_size = self.entry_amount * multiplier
 
-                        # DETEKCJA ŻÓŁTEJ ŚWIECY (SHREDDER BAR)
                         if not self.already_opened_this_channel:
                             if high_price >= buyEntry and low_price <= sellEntry:
                                 self.sussy_candles += 1
                                 self.trade_was_shredded = True
                                 print(f"🟨 [{actual_id}] Wykryto żółtą świecę (Shredder Bar)!")
 
-                        # otwieranie longa
                         if high_price >= buyEntry and not self.already_opened_this_channel:
                             self.transaction_status = 1
                             just_opened_long = True
@@ -207,12 +201,10 @@ class Backtester:
                             distance_tp = channel_height * self.tp
                             self.actual_qty = (self.entry_amount * multiplier) / distance_tp if distance_tp != 0 else 0
                             
-                            # TV LOG
                             self.global_trade_id += 1
                             self.main_trade_id = self.global_trade_id
                             self._log_trade(t_id=self.main_trade_id,t_type="Otwarcie pozycji długiej",signal="Główne Kupno", date_obj=actual_id, price=buyEntry, qty=self.actual_qty,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                         
-                        # otwierania shorta
                         elif low_price <= sellEntry and not self.already_opened_this_channel:
                             self.transaction_status = -1
                             just_opened_short = True
@@ -224,12 +216,10 @@ class Backtester:
                             distance_tp = channel_height * self.tp
                             self.actual_qty = (self.entry_amount * multiplier) / distance_tp if distance_tp != 0 else 0
                             
-                            # TV LOG
                             self.global_trade_id += 1
                             self.main_trade_id = self.global_trade_id
                             self._log_trade(t_id=self.main_trade_id, t_type="Otwarcie pozycji krótkiej", signal="Główne Sprzedaż",date_obj=actual_id, price=sellEntry,qty=self.actual_qty,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
 
-            # === ZAMYKANIE EOD (KONIEC DNIA) ===
             if self.transaction_status != 0:
                 is_friday = actual_id.weekday() == 4
                 time_to_close = False
@@ -283,7 +273,6 @@ class Backtester:
             # === LOGIKA LONG ===
             if self.transaction_status in [1, 2]:
                 
-                # 1. OTWIERANIE DRUGIEJ POZYCJI (LONG)
                 if self.transaction_status == 1 and not self.second_opened_this_channel and self.second_trade_stake > 0 and not just_opened_long:
                     secondBuyEntry = channel_top - channel_height * self.second_trade_procent
                     if low_price <= secondBuyEntry:
@@ -294,12 +283,10 @@ class Backtester:
                         self.second_opened_this_channel = True
                         self.transaction_status = 2
                         
-                        # TV LOG
                         self.global_trade_id += 1
                         self.second_trade_id = self.global_trade_id
                         self._log_trade(t_id=self.second_trade_id, t_type="Otwarcie pozycji długiej", signal="Drugie Kupno", date_obj=actual_id, price=secondBuyEntry, qty=self.actual_qty_2,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                 
-                # 2. ZAMYKANIE NA TAKE PROFIT (LONG)
                 if high_price >= self.actual_tp:
                     won_amount_1 = (self.actual_tp - self.actual_entry) * self.actual_qty
                     is_fake_win = self.trade_was_shredded and won_amount_1 > 0
@@ -335,7 +322,6 @@ class Backtester:
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                     self.transaction_status = 0
 
-                # 3. ZAMYKANIE NA STOP LOSS (LONG)
                 elif low_price <= self.actual_sl:
                     won_amount_1 = (self.actual_sl - self.actual_entry) * self.actual_qty
                     self.net_profit += won_amount_1
@@ -353,10 +339,8 @@ class Backtester:
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                     self.transaction_status = 0
 
-            # === LOGIKA SHORT ===
             if self.transaction_status in [-1, -2]:
                 
-                # 1. OTWIERANIE DRUGIEJ POZYCJI (SHORT)
                 if self.transaction_status == -1 and not self.second_opened_this_channel and self.second_trade_stake > 0 and not just_opened_short:
                     secondSellEntry = channel_bottom + channel_height * self.second_trade_procent
                     if high_price >= secondSellEntry:
@@ -367,12 +351,10 @@ class Backtester:
                         self.second_opened_this_channel = True
                         self.transaction_status = -2
                         
-                        # TV LOG
                         self.global_trade_id += 1
                         self.second_trade_id = self.global_trade_id
                         self._log_trade(t_id=self.second_trade_id, t_type="Otwarcie pozycji krótkiej", signal="Druga Sprzedaż", date_obj=actual_id, price=secondSellEntry, qty=self.actual_qty_2,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
 
-                # 2. ZAMYKANIE NA TAKE PROFIT (SHORT)
                 if low_price <= self.actual_tp:
                     won_amount_1 = (self.actual_entry - self.actual_tp) * self.actual_qty
                     is_fake_win = self.trade_was_shredded and won_amount_1 > 0
@@ -408,7 +390,6 @@ class Backtester:
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                     self.transaction_status = 0
                     
-                # 3. ZAMYKANIE NA STOP LOSS (SHORT)
                 elif high_price >= self.actual_sl:
                     won_amount_1 = (self.actual_entry - self.actual_sl) * self.actual_qty
                     self.net_profit += won_amount_1

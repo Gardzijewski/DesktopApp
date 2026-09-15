@@ -15,10 +15,14 @@ from comparer import Comparer
 from settings_parser import get_settings
 from data_fetcher import CapitalConnector
 from backtester import Backtester
-# --- NOWE IMPORTY DO DODANIA ---
 from PySide6.QtCore import QThread, Signal
 from optimizer import StrategyOptimizer
-from PySide6.QtWidgets import QProgressBar # upewnij się, że masz to w importach QtWidgets
+from PySide6.QtWidgets import QProgressBar 
+import webbrowser
+import requests
+from urllib.parse import urlparse, parse_qs
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
 
 class OptimizerWorker(QThread):
     progress_update = Signal(int)
@@ -144,6 +148,74 @@ class OptimizerWorker(QThread):
             import traceback
             self.error_occurred.emit(str(e) + "\n" + traceback.format_exc())
 
+class OAuthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        query = parse_qs(urlparse(self.path).query)
+        if 'code' in query:
+            self.server.auth_code = query['code'][0]
+            # Wysyłamy ładny komunikat do przeglądarki szefa
+            self.send_response(200)
+            self.send_header('Content-type', 'text/html')
+            self.end_headers()
+            html = """
+            <html>
+            <body style="background-color:#121215; color:#00e676; display:flex; justify-content:center; align-items:center; height:100vh; font-family:sans-serif;">
+                <div style="text-align:center;">
+                    <h1> Sukces! Autoryzacja zakonczona.</h1>
+                </div>
+            </body>
+            </html>
+            """
+            self.wfile.write(html.encode('utf-8'))
+        else:
+            self.send_response(400)
+            self.end_headers()
+
+class OAuthWorker(QThread):
+    token_received = Signal(str)
+    error_occurred = Signal(str)
+
+    def __init__(self, client_id, client_secret):
+        super().__init__()
+        self.client_id = client_id
+        self.client_secret = client_secret
+
+    def run(self):
+        try:
+            # 1. Startujemy ukryty mini-serwer na porcie 8080
+            server = HTTPServer(('localhost', 8080), OAuthHandler)
+            
+            # 2. Otwieramy szefowi przeglądarkę
+            auth_url = f"https://openapi.ctrader.com/apps/auth?client_id={self.client_id}&redirect_uri=http://localhost:8080/&scope=trading"
+            webbrowser.open(auth_url)
+            
+            # 3. Czekamy na DOKŁADNIE JEDNĄ odpowiedź od przeglądarki
+            server.handle_request()
+            code = getattr(server, 'auth_code', None)
+            server.server_close() # Zamykamy serwer od razu
+            
+            if not code:
+                raise ValueError("Nie otrzymano kodu autoryzacji.")
+                
+            # 4. Wymieniamy kod na Token (w tle)
+            token_url = "https://openapi.ctrader.com/oauth/v2/token"
+            data = {
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+                "redirect_uri": "http://localhost:8080/"
+            }
+            resp = requests.post(token_url, data=data).json()
+            
+            if "accessToken" in resp:
+                self.token_received.emit(resp["accessToken"])
+            else:
+                self.error_occurred.emit(str(resp))
+                
+        except Exception as e:
+            self.error_occurred.emit(str(e))
+
 class BacktesterApp:
     def __init__(self):
         self.window = QMainWindow()
@@ -180,12 +252,33 @@ class BacktesterApp:
         
         self.window.btn_start.clicked.connect(self.run_backtest)
 
-    # ==========================================
-    # MODUŁ OPTYMALIZATORA AI (ETAP 4)
-    # ==========================================
-    # ==========================================
-    # MODUŁ OPTYMALIZATORA AI (ETAP 4)
-    # ==========================================
+    def run_auto_auth(self):
+        c_id = self.window.input_client_id.text().strip()
+        c_sec = self.window.input_client_secret.text().strip()
+        
+        if not c_id or not c_sec:
+            QMessageBox.warning(self.window, "Błąd", "Wprowadź Client ID i Secret, aby użyć autoryzacji 1-Click.")
+            return
+            
+        self.btn_auto_auth.setText("⏳ Oczekiwanie na przeglądarkę...")
+        self.btn_auto_auth.setEnabled(False)
+        
+        self.auth_thread = OAuthWorker(c_id, c_sec)
+        self.auth_thread.token_received.connect(self.on_token_success)
+        self.auth_thread.error_occurred.connect(self.on_token_error)
+        self.auth_thread.start()
+
+    def on_token_success(self, token):
+        self.window.input_access_token.setText(token)
+        self.btn_auto_auth.setText("🔑 POŁĄCZ Z CTRADER")
+        self.btn_auto_auth.setEnabled(True)
+        QMessageBox.information(self.window, "Sukces", "Token wygenerowany i wstawiony automatycznie!")
+
+    def on_token_error(self, err):
+        self.btn_auto_auth.setText("🔑 POŁĄCZ Z CTRADER")
+        self.btn_auto_auth.setEnabled(True)
+        QMessageBox.critical(self.window, "Błąd", f"Nie udało się połączyć:\n{err}")
+
     def setup_optimizer_tab(self):
         """Buduje UI dla zakładki Optymalizatora ze scrollem"""
         main_layout = QVBoxLayout(self.main_opt_panel)
@@ -645,19 +738,32 @@ class BacktesterApp:
                     self.window.input_email.setText(data.get("email", ""))
                     self.window.input_api_key.setText(data.get("api_key", ""))
                     self.window.input_password.setText(data.get("password", ""))
+                    
+                    self.window.input_account_id.setText(data.get("account_id", ""))
+                    self.window.input_access_token.setText(data.get("access_token", ""))
+                    
+                    # Przywracanie ostatnio wybranego dostawcy
+                    provider = data.get("last_provider", "Capital")
+                    self.window.combo_provider.setCurrentText(provider)
+                    
+                    # Przywracanie checkboxa LIVE
+                    self.window.chk_is_live.setChecked(data.get("is_live", False))
             except Exception as e:
-                print(f"⚠️ Nie udało się wczytać config.json (plik może być uszkodzony): {e}")
+                print(f"⚠️ Nie udało się wczytać config.json: {e}")
 
-    def save_credentials(self, email, api_key, password):
-        """Zapisuje poprawne dane do pliku JSON w ukrytym folderze."""
+    def save_credentials(self):
+        """Zapisuje wszystkie dane z UI do pliku JSON."""
         import json
         config_file = os.path.join(self.get_app_dir(), "config.json")
-        
         try:
             data = {
-                "email": email,
-                "api_key": api_key,
-                "password": password
+                "email": self.window.input_email.text().strip(),
+                "api_key": self.window.input_api_key.text().strip(),
+                "password": self.window.input_password.text().strip(),
+                "account_id": self.window.input_account_id.text().strip(),
+                "access_token": self.window.input_access_token.text().strip(),
+                "last_provider": self.window.combo_provider.currentText(),
+                "is_live": self.window.chk_is_live.isChecked()
             }
             with open(config_file, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=4)
@@ -727,25 +833,39 @@ class BacktesterApp:
         ctr_layout = QFormLayout(self.ctrader_widget)
         ctr_layout.setContentsMargins(0, 0, 0, 0)
         
-        self.window.input_client_id = QLineEdit()
-        self.window.input_client_id.setPlaceholderText("Client ID z Open API...")
-        self.window.input_client_secret = QLineEdit()
-        self.window.input_client_secret.setEchoMode(QLineEdit.Password)
-        self.window.input_client_secret.setPlaceholderText("Client Secret...")
+        # Ukryte tajne klucze aplikacji
+        self.window.input_client_id = QLineEdit("39619_lS3Tdr9La6Xddy66BqcUu1fSpWKLSMYAWZQLADQD7ymQjbopfi")
+        self.window.input_client_id.hide() 
+        self.window.input_client_secret = QLineEdit("ufufZy12zMFHadiB3ecD5kM6LsMFVaaIrHLfz6Igi6uNc1LPAd")
+        self.window.input_client_secret.hide()
+        
+        # Ukryty checkbox LIVE (zostawiamy w kodzie jako False na sztywno, żeby nie szpecił UI)
+        self.window.chk_is_live = QCheckBox()
+        self.window.chk_is_live.setChecked(False)
+        self.window.chk_is_live.hide()
+        
+        # Widoczne pola dla użytkownika
         self.window.input_account_id = QLineEdit()
-        self.window.input_account_id.setPlaceholderText("Numer konta (Account ID)...")
+        self.window.input_account_id.setPlaceholderText("Numer konta z IC Trading (np. 10112672)...")
+        
         self.window.input_access_token = QLineEdit()
         self.window.input_access_token.setEchoMode(QLineEdit.Password)
-        self.window.input_access_token.setPlaceholderText("Access Token...")
+        self.window.input_access_token.setPlaceholderText("Token wygeneruje się sam po kliknięciu...")
+        self.window.input_access_token.setReadOnly(True)
         
-        ctr_layout.addRow("Client ID:", self.window.input_client_id)
-        ctr_layout.addRow("Client Secret:", self.window.input_client_secret)
+        # Przycisk ląduje na samym dole, pod tokenem, tak jak w normalnych aplikacjach
+        self.btn_auto_auth = QPushButton("🔑 POŁĄCZ Z CTRADER (AUTORYZUJ)")
+        self.btn_auto_auth.setStyleSheet("background-color: #0088cc; font-weight: bold; padding: 12px; margin-top: 5px;")
+        self.btn_auto_auth.clicked.connect(self.run_auto_auth)
+        self.btn_auto_auth.setCursor(Qt.PointingHandCursor)
+
         ctr_layout.addRow("Account ID:", self.window.input_account_id)
         ctr_layout.addRow("Access Token:", self.window.input_access_token)
+        ctr_layout.addRow(self.btn_auto_auth) # Przycisk na dole pod spodem
 
         form_layout.addRow(self.capital_widget)
         form_layout.addRow(self.ctrader_widget)
-        self.ctrader_widget.setVisible(False) # Domyślnie ukrywamy cTrader
+        self.ctrader_widget.setVisible(False)
 
         # --- LOGIKA PRZEŁĄCZANIA WIZUALNEGO ---
         def toggle_provider(provider_name):
@@ -1289,6 +1409,9 @@ class BacktesterApp:
         """Pobiera dane, odpala bota i wyświetla wyniki."""
         provider = self.window.combo_provider.currentText()
         
+        # NOWY SPOSÓB ZAPISU (Bez parametrów, zapisuje całą aplikację)
+        self.save_credentials() 
+        
         if provider == "Capital":
             email = self.window.input_email.text().strip()
             api_key = self.window.input_api_key.text().strip()
@@ -1296,7 +1419,6 @@ class BacktesterApp:
             if not email or not api_key or not password:
                 QMessageBox.warning(self.window, "Błąd Logowania", "Wypełnij dane dla Capital!")
                 return
-            self.save_credentials(email, api_key, password)
             self.connector = CapitalConnector(api_key, password, email)
             
         elif provider == "cTrader":
@@ -1304,11 +1426,13 @@ class BacktesterApp:
             client_secret = self.window.input_client_secret.text().strip()
             account_id = self.window.input_account_id.text().strip()
             token = self.window.input_access_token.text().strip()
-            if not client_id or not token:
-                QMessageBox.warning(self.window, "Błąd Logowania", "Wypełnij klucze dla cTrader Open API!")
+            is_live = self.window.chk_is_live.isChecked() # Zczytujemy status serwera
+            
+            if not account_id or not token:
+                QMessageBox.warning(self.window, "Błąd Logowania", "Podaj numer konta i kliknij 'POŁĄCZ Z CTRADER'!")
                 return
             from data_fetcher import CTraderConnector
-            self.connector = CTraderConnector(client_id, client_secret, account_id, token)
+            self.connector = CTraderConnector(client_id, client_secret, account_id, token, is_live)
 
         try:
             settings = get_settings(self.window)
@@ -1432,7 +1556,8 @@ class BacktesterApp:
         
         try:
             from data_fetcher import CTraderConnector
-            connector = CTraderConnector(client_id, client_secret, account_id, token)
+            is_live = self.window.chk_is_live.isChecked()
+            connector = CTraderConnector(client_id, client_secret, account_id, token, is_live)
             symbols = connector.get_all_symbols()
             
             if symbols:

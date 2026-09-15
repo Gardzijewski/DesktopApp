@@ -192,13 +192,13 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
 )
 
 class CTraderConnector(BaseInterface):
-    def __init__(self, client_id: str, client_secret: str, account_id: str, access_token: str):
+    def __init__(self, client_id: str, client_secret: str, account_id: str, access_token: str, is_live: bool = False):
         self.client_id = client_id
         self.client_secret = client_secret
         self.account_id = int(account_id)
         self.access_token = access_token
+        self.is_live = is_live
         
-        # Hardkodowane ID interwałów cTradera (omijamy problemy z importem Enumów)
         self.trendbar_periods = {
             "5m": 5,    # M5
             "10m": 6,   # M10
@@ -218,18 +218,15 @@ class CTraderConnector(BaseInterface):
         os.makedirs(data_dir, exist_ok=True)
         return data_dir
 
-    # --- MECHANIZM WYSYŁANIA WIADOMOŚCI TCP ---
     async def _send_msg(self, writer, payload_type, message):
         proto_msg = ProtoMessage()
         proto_msg.payloadType = payload_type
         proto_msg.payload = message.SerializeToString()
         data = proto_msg.SerializeToString()
         
-        # cTrader wymaga 4-bajtowego prefiksu określającego długość paczki
         writer.write(struct.pack('>I', len(data)) + data)
         await writer.drain()
 
-    # --- MECHANIZM ODBIERANIA WIADOMOŚCI TCP ---
     async def _read_msg(self, reader, expected_payload_type, response_class):
         while True:
             length_bytes = await reader.readexactly(4)
@@ -239,7 +236,6 @@ class CTraderConnector(BaseInterface):
             proto_msg = ProtoMessage()
             proto_msg.ParseFromString(data)
             
-            # Wylapujemy blad autoryzacji / serwera
             if proto_msg.payloadType in (50, 2142): 
                 raise ValueError(f"Odmowa dostępu! Sprawdź poprawność kluczy cTrader API.")
                 
@@ -259,22 +255,18 @@ class CTraderConnector(BaseInterface):
         from_timestamp = int((datetime.now() - timedelta(days=days_back)).timestamp() * 1000)
         candles_data = []
         
-        # Łączymy się natywnym gniazdem Pythona bezpośrednio z Demo API
         context = ssl.create_default_context()
         reader, writer = await asyncio.open_connection('demo.ctraderapi.com', 5035, ssl=context)
         
         try:
-            # 1. Autoryzacja Aplikacji
             app_req = ProtoOAApplicationAuthReq(clientId=self.client_id, clientSecret=self.client_secret)
             await self._send_msg(writer, 2100, app_req)
             await self._read_msg(reader, 2101, ProtoOAApplicationAuthRes)
             
-            # 2. Autoryzacja Konta (Token)
             acc_req = ProtoOAAccountAuthReq(ctidTraderAccountId=self.account_id, accessToken=self.access_token)
             await self._send_msg(writer, 2102, acc_req)
             await self._read_msg(reader, 2103, ProtoOAAccountAuthRes)
             
-            # 3. Wyszukanie ID Symbolu
             sym_req = ProtoOASymbolsListReq(ctidTraderAccountId=self.account_id)
             await self._send_msg(writer, 2114, sym_req)
             sym_res = await self._read_msg(reader, 2115, ProtoOASymbolsListRes)
@@ -293,8 +285,7 @@ class CTraderConnector(BaseInterface):
                 print(avaiablem_list[:200])
                 raise ValueError(f"Nie znaleziono symbolu '{symbol}'. Zobacz czarne okno konsoli, wypisałem tam listę dostępnych nazw!")
 
-            # 4. Pobieranie Świec (Trendbars)
-            period = self.trendbar_periods.get(timeframe, 9) # Domyślnie 1H
+            period = self.trendbar_periods.get(timeframe, 9) 
             bars_req = ProtoOAGetTrendbarsReq(
                 ctidTraderAccountId=self.account_id,
                 fromTimestamp=from_timestamp,
@@ -305,7 +296,6 @@ class CTraderConnector(BaseInterface):
             await self._send_msg(writer, 2137, bars_req)
             bars_res = await self._read_msg(reader, 2138, ProtoOAGetTrendbarsRes)
             
-            # 5. Konwersja danych na format bota
             for bar in bars_res.trendbar:
                 bar_time = datetime.fromtimestamp(bar.utcTimestampInMinutes * 60)
                 divisor = 100000.0 
@@ -348,7 +338,6 @@ class CTraderConnector(BaseInterface):
         reader, writer = await asyncio.open_connection('demo.ctraderapi.com', 5035, ssl=context)
         
         try:
-            # Autoryzacja
             app_req = ProtoOAApplicationAuthReq(clientId=self.client_id, clientSecret=self.client_secret)
             await self._send_msg(writer, 2100, app_req)
             await self._read_msg(reader, 2101, ProtoOAApplicationAuthRes)
@@ -357,12 +346,10 @@ class CTraderConnector(BaseInterface):
             await self._send_msg(writer, 2102, acc_req)
             await self._read_msg(reader, 2103, ProtoOAAccountAuthRes)
             
-            # Pobieranie listy
             sym_req = ProtoOASymbolsListReq(ctidTraderAccountId=self.account_id)
             await self._send_msg(writer, 2114, sym_req)
             sym_res = await self._read_msg(reader, 2115, ProtoOASymbolsListRes)
             
-            # Zwracamy posortowaną alfabetycznie listę
             return sorted([sym.symbolName for sym in sym_res.symbol])
         except Exception as e:
             print(f"❌ Błąd pobierania symboli: {e}")
