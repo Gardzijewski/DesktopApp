@@ -188,7 +188,8 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAApplicationAuthReq, ProtoOAApplicationAuthRes,
     ProtoOAAccountAuthReq, ProtoOAAccountAuthRes,
     ProtoOASymbolsListReq, ProtoOASymbolsListRes,
-    ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes
+    ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes,
+    ProtoOAGetAccountListByAccessTokenReq, ProtoOAGetAccountListByAccessTokenRes
 )
 
 class CTraderConnector(BaseInterface):
@@ -208,6 +209,28 @@ class CTraderConnector(BaseInterface):
             "4H": 10,   
             "1D": 12    
         }
+
+    async def _resolve_account_id(self, writer, reader) -> int:
+        """Pobiera listę kont powiązanych z tokenem i znajduje właściwe AccountId"""
+        try:
+            # Prawidłowe zapytanie do serwera po tokenie (Payload 2149)
+            req = ProtoOAGetAccountListByAccessTokenReq(accessToken=self.access_token)
+            await self._send_msg(writer, 2149, req)
+            
+            # Odpowiedź od serwera (Payload 2150)
+            res = await self._read_msg(reader, 2150, ProtoOAGetAccountListByAccessTokenRes)
+            
+            # Przeszukujemy konta przypisane do tokena
+            for acc in res.ctidTraderAccount:
+                # acc.traderLogin to właśnie numer z panelu IC Trading (np. 10112672)
+                if str(acc.ctidTraderAccountId) == str(self.account_id) or str(getattr(acc, 'traderLogin', '')) == str(self.account_id):
+                    print(f"✅ [cTrader] Automatycznie zmapowano: Login {self.account_id} -> AccountId {acc.ctidTraderAccountId}")
+                    return acc.ctidTraderAccountId
+            
+            return self.account_id
+        except Exception as e:
+            print(f"⚠️ Nie udało się automatycznie zmapować konta: {e}")
+            return self.account_id
 
     def get_data_dir(self):
         if os.name == 'nt':
@@ -256,12 +279,15 @@ class CTraderConnector(BaseInterface):
         candles_data = []
         
         context = ssl.create_default_context()
+        host = 'live.ctraderapi.com' if self.is_live else 'demo.ctraderapi.com'
         reader, writer = await asyncio.open_connection('demo.ctraderapi.com', 5035, ssl=context)
         
         try:
             app_req = ProtoOAApplicationAuthReq(clientId=self.client_id, clientSecret=self.client_secret)
             await self._send_msg(writer, 2100, app_req)
             await self._read_msg(reader, 2101, ProtoOAApplicationAuthRes)
+
+            self.account_id = await self._resolve_account_id(writer, reader)
             
             acc_req = ProtoOAAccountAuthReq(ctidTraderAccountId=self.account_id, accessToken=self.access_token)
             await self._send_msg(writer, 2102, acc_req)
@@ -335,12 +361,15 @@ class CTraderConnector(BaseInterface):
         print("🔄 [cTrader] Pobieranie listy symboli dla podpowiedzi...")
         import ssl
         context = ssl.create_default_context()
+        host = 'live.ctraderapi.com' if self.is_live else 'demo.ctraderapi.com'
         reader, writer = await asyncio.open_connection('demo.ctraderapi.com', 5035, ssl=context)
         
         try:
             app_req = ProtoOAApplicationAuthReq(clientId=self.client_id, clientSecret=self.client_secret)
             await self._send_msg(writer, 2100, app_req)
             await self._read_msg(reader, 2101, ProtoOAApplicationAuthRes)
+
+            self.account_id = await self._resolve_account_id(writer, reader)
             
             acc_req = ProtoOAAccountAuthReq(ctidTraderAccountId=self.account_id, accessToken=self.access_token)
             await self._send_msg(writer, 2102, acc_req)

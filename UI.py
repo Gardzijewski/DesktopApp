@@ -219,7 +219,7 @@ class OAuthWorker(QThread):
 class BacktesterApp:
     def __init__(self):
         self.window = QMainWindow()
-        self.window.setWindowTitle("Autorski Backtester - Python Edition 31.08.2026")
+        self.window.setWindowTitle("Autorski Backtester - Python Edition 15.09.2026")
         self.window.resize(1200, 800)
 
         
