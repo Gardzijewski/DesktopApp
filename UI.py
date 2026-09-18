@@ -219,7 +219,7 @@ class OAuthWorker(QThread):
 class BacktesterApp:
     def __init__(self):
         self.window = QMainWindow()
-        self.window.setWindowTitle("Autorski Backtester - Python Edition 15.09.2026")
+        self.window.setWindowTitle("Autorski Backtester - Python Edition 17.09.2026")
         self.window.resize(1200, 800)
 
         
@@ -1128,6 +1128,15 @@ class BacktesterApp:
         right_layout.addLayout(tables_layout)
 
         self.bot_mismatch_table.itemClicked.connect(self.show_candle_details)
+        # --- PRZYCISK DEWELOPERSKI (Eksport do Excela) ---
+        self.btn_export_excel = QPushButton("💾 Eksportuj rozjazdy do Excela")
+        self.btn_export_excel.setStyleSheet("""
+            QPushButton { background-color: #2e7d32; color: white; font-weight: bold; border-radius: 4px; padding: 10px; margin-top: 10px; }
+            QPushButton:hover { background-color: #1b5e20; }
+        """)
+        self.btn_export_excel.clicked.connect(self.export_mismatches)
+        self.btn_export_excel.setVisible(False) # Domyślnie ukryty, pojawia się tylko gdy są błędy
+        right_layout.addWidget(self.btn_export_excel)
 
     def setup_login_ui(self):
         """Generuje panel logowania w 100% z poziomu kodu i wstrzykuje go na górę."""
@@ -1177,6 +1186,13 @@ class BacktesterApp:
             #zwracamy zgodnosc w procentach i tablice zlych transakcji
             comparer = Comparer()
             zgodnosc_pct, odd_trades = comparer.Compare(self.silnik.trade_history, self.tv_file_path)
+            
+            # --- ZAPIS W PAMIĘCI DLA EXCELA I POKAZANIE PRZYCISKU ---
+            self.last_odd_trades = odd_trades
+            if len(odd_trades) > 0:
+                self.btn_export_excel.setVisible(True)
+            else:
+                self.btn_export_excel.setVisible(False)
             
             self.compare_stats_table.setRowCount(2)
             self.compare_stats_table.setItem(0, 0, QTableWidgetItem("Zgodność (%)"))
@@ -1257,7 +1273,59 @@ class BacktesterApp:
             QMessageBox.critical(self.window, "Błąd Porównania", f"Wystąpił błąd:\n{str(e)}")
             import traceback
             traceback.print_exc()
+    def export_mismatches(self):
+        """Generuje plik Excel/CSV ze wszystkimi rozjazdami."""
+        if not hasattr(self, 'last_odd_trades') or not self.last_odd_trades:
+            QMessageBox.information(self.window, "Info", "Brak błędnych transakcji do wyeksportowania.")
+            return
 
+        # Okno wyboru miejsca zapisu
+        file_path, _ = QFileDialog.getSaveFileName(self.window, "Zapisz raport rozjazdów", "Raport_Rozjazdow.xlsx", "Excel Files (*.xlsx);;CSV Files (*.csv)")
+        if not file_path:
+            return
+
+        # Budowanie tabeli danych
+        data = []
+        for i, trade_pair in enumerate(self.last_odd_trades, 1):
+            tv = trade_pair.get("tv", {})
+            bot = trade_pair.get("bot")
+            
+            # Zabezpieczenie, jeśli bot całkowicie przegapił transakcję
+            if bot is None:
+                bot = {"signal": "BRAK AKCJI", "date": "-", "price": "-", "profit": "-"}
+
+            data.append({
+                "Nr": i,
+                "TV Sygnał": tv.get("signal", ""),
+                "TV Data": tv.get("date", ""),
+                "TV Cena": tv.get("price", ""),
+                "TV Zysk ($)": tv.get("profit", ""),
+                "---": "|", # Separator wizualny
+                "BOT Sygnał": bot.get("signal", ""),
+                "BOT Data": bot.get("date", ""),
+                "BOT Cena": bot.get("price", ""),
+                "BOT Zysk ($)": bot.get("profit", "")
+            })
+
+        try:
+            import pandas as pd
+            df = pd.DataFrame(data)
+            
+            if file_path.endswith('.xlsx'):
+                try:
+                    df.to_excel(file_path, index=False)
+                except ModuleNotFoundError:
+                    # Jeśli nie masz biblioteki openpyxl, bot sam sprytnie zapisze to jako CSV kompatybilne z polskim Excelem
+                    QMessageBox.warning(self.window, "Brak biblioteki", "Brakuje modułu 'openpyxl' do czystego Excela.\nZapisuję jako plik CSV (otworzy się w Excelu).")
+                    file_path = file_path.replace('.xlsx', '.csv')
+                    df.to_csv(file_path, sep=';', index=False, decimal=',')
+            else:
+                df.to_csv(file_path, sep=';', index=False, decimal=',')
+                
+            QMessageBox.information(self.window, "Sukces", f"Zapisano raport pod adresem:\n{file_path}")
+        except Exception as e:
+            QMessageBox.critical(self.window, "Błąd Zapisu", f"Nie udało się wygenerować raportu:\n{str(e)}")
+            
     def populate_summary(self, silnik, exec_time):
         """Wypełnia główną tabelę podsumowującą danymi z bota (lewa strona)."""
         tv_stats = silnik.get_summary_table()
@@ -1407,19 +1475,24 @@ class BacktesterApp:
 
     def run_backtest(self):
         """Pobiera dane, odpala bota i wyświetla wyniki."""
+        print("▶️ START - run_backtest wywołane") # <--- DODANY PRINT
         provider = self.window.combo_provider.currentText()
+        print(f"▶️ Wybrany dostawca: {provider}") # <--- DODANY PRINT
         
         # NOWY SPOSÓB ZAPISU (Bez parametrów, zapisuje całą aplikację)
         self.save_credentials() 
+        print("▶️ Zapisano poświadczenia") # <--- DODANY PRINT
         
         if provider == "Capital":
             email = self.window.input_email.text().strip()
             api_key = self.window.input_api_key.text().strip()
             password = self.window.input_password.text().strip()
+            print(f"▶️ Dane Capital: Email={email}, API Key={api_key}, Password={password}") # <--- DODANY PRINT (usuń potem ze względów bezp.!)
             if not email or not api_key or not password:
                 QMessageBox.warning(self.window, "Błąd Logowania", "Wypełnij dane dla Capital!")
                 return
             self.connector = CapitalConnector(api_key, password, email)
+            print("▶️ Utworzono CapitalConnector") # <--- DODANY PRINT
             
         elif provider == "cTrader":
             client_id = self.window.input_client_id.text().strip()
@@ -1473,9 +1546,10 @@ class BacktesterApp:
             self.populate_summary(silnik, execution_time)
 
         except Exception as e:
-            QMessageBox.critical(self.window, "Błąd Bota", f"Błąd w obliczeniach:\n{str(e)}")
             import traceback
-            traceback.print_exc()
+            full_error = traceback.format_exc()
+            QMessageBox.critical(self.window, "Błąd Krytyczny", f"Bot napotkał problem:\n{str(e)}\n\nSzczegóły:\n{full_error}")
+
     def copy_opt_parameters(self, item):
         """Wstrzykuje parametry z klikniętego rzędu prosto do pierwszej zakładki!"""
         row = item.row()

@@ -74,6 +74,7 @@ class Comparer:
 
     def PrepareFile(self, file_name):
         file = pd.read_csv(file_name, sep=',', encoding="UTF-8")
+        file = file[~file['Data i godzina'].astype(str).str.contains('Otwarta', case=False, na=False)]
         
         zysk_col = next((col for col in file.columns if any(keyword in col.lower() for keyword in ["zysk", "profit", "pnl netto"])), None)
         cena_col = next((col for col in file.columns if "cena" in col.lower() or "price" in col.lower()), "Cena USD")

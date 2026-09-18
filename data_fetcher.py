@@ -4,6 +4,7 @@ import ssl
 import pandas as pd
 import os
 import math
+import requests
 from datetime import datetime, timedelta
 from abc import ABC, abstractmethod
 
@@ -272,15 +273,71 @@ class CTraderConnector(BaseInterface):
         return asyncio.run(self._fetch_async(symbol, timeframe, days_back))
 
     async def _fetch_async(self, symbol: str, timeframe: str, days_back: int) -> pd.DataFrame:
-        print(f"🔄 [cTrader] Nawiązywanie bezpiecznego połączenia TLS dla {symbol} ({timeframe})...")
+        print(f"🔄 [cTrader] Inicjalizacja pobierania danych dla {symbol} ({timeframe})...")
         
-        to_timestamp = int(datetime.now().timestamp() * 1000)
-        from_timestamp = int((datetime.now() - timedelta(days=days_back)).timestamp() * 1000)
+        # ==========================================
+        # 1. PARAMETRY BUFORA I CZASU
+        # ==========================================
+        intervals_info = {
+            "5m": {"per_hour": 12, "minutes": 5},
+            "10m": {"per_hour": 6, "minutes": 10},
+            "15m": {"per_hour": 4, "minutes": 15},
+            "30m": {"per_hour": 2, "minutes": 30},
+            "1H": {"per_hour": 1, "minutes": 60},
+            "4H": {"per_hour": 0.25, "minutes": 240},
+            "1D": {"per_hour": 1/24.0, "minutes": 1440}
+        }
+        interval_data = intervals_info.get(timeframe, intervals_info["1H"])
+        tf_minutes = interval_data["minutes"]
+        candles_per_hour = interval_data["per_hour"]
+        total_required = math.ceil(days_back * 24 * candles_per_hour)
+
+        data_dir = self.get_data_dir()
+        # Prefix ctrader_ żeby pliki giełd nie kłóciły się ze sobą
+        file_name = os.path.join(data_dir, f"dane_ctrader_{symbol}_{timeframe}.csv")
+
+        df_local = pd.DataFrame()
+        
+        # Daty docelowe (w milisekundach dla cTradera)
+        now_ts = int(datetime.now().timestamp() * 1000)
+        start_ts = int((datetime.now() - timedelta(days=days_back)).timestamp() * 1000)
+
+        fetch_from_ts = start_ts
+        fetch_to_ts = now_ts
+
+        # ==========================================
+        # 2. LOGIKA INTELIGENTNEGO BUFORA CSV
+        # ==========================================
+        if os.path.exists(file_name):
+            print(f"📂 [cTrader] Znalazłem plik {file_name}. Analizuję dane w buforze...")
+            df_local = pd.read_csv(file_name, sep=';', index_col="Date", parse_dates=True)
+            df_local.sort_index(inplace=True)
+            
+            if not df_local.empty:
+                last_date = df_local.index[-1]
+                now_dt = pd.Timestamp.now(tz=last_date.tzinfo)
+                minutes_diff = (now_dt - last_date).total_seconds() / 60.0
+                
+                # Jeśli ostatnia świeca jest młodsza niż czas trwania interwału
+                if minutes_diff < tf_minutes:
+                    print(f"✅ [cTrader] Dane w buforze są w 100% świeże. Nie pytam API.")
+                    return df_local.tail(total_required)
+                
+                if len(df_local) < (total_required * 0.9):
+                    print(f"⚠️ [cTrader] Brakuje głębokości historii (Zmieniono okres?). Pobieram pełną paczkę z API.")
+                else:
+                    print(f"⚠️ [cTrader] Bufor zdezaktualizowany. Dociągam brakujące świeczki API...")
+                    # Zakładka bezpieczeństwa: dociągamy od 2 interwałów wstecz, potem usuniemy duplikaty
+                    fetch_from_ts = int((last_date - timedelta(minutes=tf_minutes * 2)).timestamp() * 1000)
+
         candles_data = []
-        
+
+        # ==========================================
+        # 3. POŁĄCZENIE I AUTORYZACJA
+        # ==========================================
         context = ssl.create_default_context()
         host = 'live.ctraderapi.com' if self.is_live else 'demo.ctraderapi.com'
-        reader, writer = await asyncio.open_connection('demo.ctraderapi.com', 5035, ssl=context)
+        reader, writer = await asyncio.open_connection(host, 5035, ssl=context)
         
         try:
             app_req = ProtoOAApplicationAuthReq(clientId=self.client_id, clientSecret=self.client_secret)
@@ -298,60 +355,96 @@ class CTraderConnector(BaseInterface):
             sym_res = await self._read_msg(reader, 2115, ProtoOASymbolsListRes)
             
             symbol_id = None
-            avaiablem_list = []
-            
             for sym in sym_res.symbol:
-                avaiablem_list.append(sym.symbolName)
                 if sym.symbolName.upper() == symbol.upper():
                     symbol_id = sym.symbolId
                     break
                     
             if symbol_id is None:
-                print("\n--- 🔎 DOSTĘPNE SYMBOLE W IC TRADING (PIERWSZE 200) ---")
-                print(avaiablem_list[:200])
-                raise ValueError(f"Nie znaleziono symbolu '{symbol}'. Zobacz czarne okno konsoli, wypisałem tam listę dostępnych nazw!")
+                raise ValueError(f"Nie znaleziono symbolu '{symbol}'. Zobacz czarne okno konsoli!")
 
             period = self.trendbar_periods.get(timeframe, 9) 
-            bars_req = ProtoOAGetTrendbarsReq(
-                ctidTraderAccountId=self.account_id,
-                fromTimestamp=from_timestamp,
-                toTimestamp=to_timestamp,
-                period=period,
-                symbolId=symbol_id
-            )
-            await self._send_msg(writer, 2137, bars_req)
-            bars_res = await self._read_msg(reader, 2138, ProtoOAGetTrendbarsRes)
             
-            for bar in bars_res.trendbar:
-                bar_time = datetime.fromtimestamp(bar.utcTimestampInMinutes * 60)
-                divisor = 100000.0 
-                low = bar.low / divisor
-                open_p = low + (bar.deltaOpen / divisor)
-                close_p = low + (bar.deltaClose / divisor)
-                high = low + (bar.deltaHigh / divisor)
+            # ==========================================
+            # 4. PAGINACJA (BEZPIECZNA PĘTLA POBIERANIA)
+            # ==========================================
+            current_to_ts = fetch_to_ts
+            
+            while current_to_ts > fetch_from_ts:
+                bars_req = ProtoOAGetTrendbarsReq(
+                    ctidTraderAccountId=self.account_id,
+                    fromTimestamp=fetch_from_ts,
+                    toTimestamp=current_to_ts,
+                    period=period,
+                    symbolId=symbol_id
+                )
+                await self._send_msg(writer, 2137, bars_req)
+                bars_res = await self._read_msg(reader, 2138, ProtoOAGetTrendbarsRes)
                 
-                candles_data.append({
-                    "Date": bar_time,
-                    "Open": open_p,
-                    "High": high,
-                    "Low": low,
-                    "Close": close_p,
-                    "Volume": bar.volume
-                })
+                if not bars_res.trendbar:
+                    break # Dotarliśmy do końca danych u brokera dla tego przedziału
+                
+                batch_data = []
+                for bar in bars_res.trendbar:
+                    # Zamieniamy czas cTradera na standardowego Pandy-owego UTC
+                    bar_time = datetime.utcfromtimestamp(bar.utcTimestampInMinutes * 60)
+                    divisor = 100000.0 
+                    low = bar.low / divisor
+                    
+                    batch_data.append({
+                        "Date": bar_time,
+                        "Open": low + (bar.deltaOpen / divisor),
+                        "High": low + (bar.deltaHigh / divisor),
+                        "Low": low,
+                        "Close": low + (bar.deltaClose / divisor),
+                        "Volume": bar.volume
+                    })
+                
+                candles_data.extend(batch_data)
+                
+                # Zabezpieczenie paginacji: bierzemy NAJSTARSZĄ świeczkę z tej paczki jako nowy limit górny
+                oldest_bar_ts = bars_res.trendbar[0].utcTimestampInMinutes * 60 * 1000
+                if oldest_bar_ts >= current_to_ts:
+                    break # Zabezpieczenie przed nieskończoną pętlą
+                    
+                current_to_ts = oldest_bar_ts - 1 # Przesuwamy okienko w tył
+                await asyncio.sleep(0.1) # Lekki oddech dla serwera API (anty-ban)
+                
         finally:
             writer.close()
             await writer.wait_closed()
 
-        if not candles_data:
+        # ==========================================
+        # 5. ŁĄCZENIE I ZAPISYWANIE
+        # ==========================================
+        if not candles_data and df_local.empty:
             print("⚠️ [cTrader] Brak danych (Giełda mogła być zamknięta w tym okresie).")
             return pd.DataFrame()
             
-        df = pd.DataFrame(candles_data)
-        df.set_index("Date", inplace=True)
-        df.sort_index(inplace=True)
+        new_df = pd.DataFrame(candles_data) if candles_data else pd.DataFrame()
         
-        print(f"✅ [cTrader] Pobrano {len(df)} świec dla {symbol}.")
-        return df
+        if not new_df.empty:
+            new_df.set_index("Date", inplace=True)
+            
+            # Sklejamy bufor z nowymi danymi
+            if not df_local.empty:
+                df_final = pd.concat([df_local, new_df])
+            else:
+                df_final = new_df
+                
+            # Wyrzucamy duplikaty z miejsca "sklejenia" i sortujemy chronologicznie
+            df_final = df_final[~df_final.index.duplicated(keep='last')]
+            df_final.sort_index(inplace=True)
+            
+            try:
+                df_final.sort_index(ascending=False).to_csv(file_name, sep=";")
+                print(f"💾 [cTrader] Pomyślnie nadpisano bufor na dysku: {file_name}")
+            except Exception as e:
+                print(f"🚨 OSTRZEŻENIE: Nieoczekiwany błąd zapisu do pliku: {e}")
+                
+            return df_final.tail(total_required)
+        else:
+            return df_local.tail(total_required)
 
     def get_all_symbols(self) -> list:
         """Pobiera pełną listę symboli z serwera dla Autocomplete"""

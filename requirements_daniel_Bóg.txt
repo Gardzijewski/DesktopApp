@@ -6,3 +6,4 @@ numba
 optuna
 matplotlib
 ctrader-open-api
+openpyxl
