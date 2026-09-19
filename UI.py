@@ -92,19 +92,26 @@ class OptimizerWorker(QThread):
                 test_settings = self.base_settings.copy()
                 test_settings.update(res['params'])
                 test_settings['candle_count'] = str(test_settings['candle_count'])
-                # Uruchamiamy powolny, precyzyjny silnik na PEŁNYCH danych (Pandas)
-                # Używamy self.df_candles, bo główny silnik przyjmuje DataFrame!
+                
                 tester = Backtester(self.df_candles, test_settings)
                 tester.backtest()
                 
-                # Ręczne wyliczanie precyzyjnych statystyk bezpośrednio z historii transakcji
+                # --- INTELIGENTNE POBIERANIE WYNIKÓW Z GŁÓWNEGO SILNIKA ---
+                summary = tester.get_summary_table()
+                glowne_zielone = summary.get("Główne Wygrane", 0) + summary.get("Drugie Wygrane", 0)
+                glowne_czerwone = summary.get("Główne Straty", 0) + summary.get("Drugie Straty", 0)
+                eod_zielone = summary.get("Wygrane (EOD)", 0)
+                eod_czerwone = summary.get("Straty (EOD)", 0)
+                
+                # Prawdziwy Win Rate BEZ szumu z EOD
+                total_glowne = glowne_zielone + glowne_czerwone
+                win_rate = (glowne_zielone / total_glowne * 100) if total_glowne > 0 else 0
+                
                 init_cap = float(self.base_settings.get('initial_capital', 100000))
                 running_profit = 0.0
                 max_dd = 0.0
                 total_profit = 0.0
                 completed_trades = 0
-                zielone = 0
-                czerwone = 0
                 
                 for trade in tester.trade_history:
                     if trade.get('profit') is not None:
@@ -113,10 +120,7 @@ class OptimizerWorker(QThread):
                         total_profit += profit
                         completed_trades += 1
                         
-                        if profit > 0:
-                            zielone += 1
-                        elif profit < 0:
-                            czerwone += 1
+                        
                             
                         # NOWA LOGIKA: Sprawdzamy tylko spadki poniżej kapitału początkowego
                         current_balance = init_cap + running_profit
@@ -129,8 +133,7 @@ class OptimizerWorker(QThread):
                 final_capital = init_cap + total_profit
                 dd_pct = (max_dd / init_cap) * 100 if init_cap > 0 else 0
                 avg_profit = total_profit / completed_trades if completed_trades > 0 else 0
-                win_rate = (zielone / completed_trades * 100) if completed_trades > 0 else 0
-                wl_ratio = f"{zielone} / {czerwone}"
+                
                 
                 # Zapisujemy do słownika (tabela odczyta to automatycznie)
                 res['full_init_cap'] = init_cap
@@ -138,7 +141,7 @@ class OptimizerWorker(QThread):
                 res['full_dd_pct'] = dd_pct
                 res['full_avg_profit'] = avg_profit
                 res['full_win_rate'] = win_rate
-                res['full_tp_sl'] = wl_ratio
+                res['full_tp_sl'] = f"{glowne_zielone}/{glowne_czerwone}|{eod_zielone}/{eod_czerwone}"
 
                 results.sort(key=lambda x: x.get('full_avg_profit', 0), reverse=True)
                 
@@ -219,7 +222,7 @@ class OAuthWorker(QThread):
 class BacktesterApp:
     def __init__(self):
         self.window = QMainWindow()
-        self.window.setWindowTitle("Autorski Backtester - Python Edition 17.09.2026")
+        self.window.setWindowTitle("Autorski Backtester - Python Edition 19.09.2026")
         self.window.resize(1200, 800)
 
         
@@ -297,11 +300,11 @@ class BacktesterApp:
         top_layout = QHBoxLayout()
         form_layout = QFormLayout()
         
-        self.input_n_trials = QLineEdit("5000")
-        form_layout.addRow("Liczba prób (iteracji):", self.input_n_trials)
+        self.input_n_trials = QLineEdit("500")
+        form_layout.addRow("Liczba prób:", self.input_n_trials)
         
         self.input_min_trades = QLineEdit("100")
-        form_layout.addRow("Min. liczba transakcji (Anti-Overfitting):", self.input_min_trades)
+        form_layout.addRow("Min. liczba transakcji:", self.input_min_trades)
         
         top_layout.addLayout(form_layout)
         top_layout.addStretch()
@@ -390,7 +393,7 @@ class BacktesterApp:
             "Max obsuniecie od kapitalu poczatkowego", 
             "Średni Zysk", 
             "Win Rate", 
-            "Stosunek (Zielone / Czerwone) i tp/sl",
+            "Główne i koniec dnia i TP/SL",
             "Kapitał Końcowy", 
             "Kopiuj ustawienia"
         ])
@@ -613,20 +616,42 @@ class BacktesterApp:
             item_wr = QTableWidgetItem(f"{res.get('full_win_rate', 0):.2f} %")
             item_wr.setTextAlignment(Qt.AlignCenter)
             
-            # 5. Stosunek (ZIELONE / CZERWONE i TP/SL) za pomocą HTML
-            wl_str = str(res.get('full_tp_sl', '-'))
-            zielone, czerwone = wl_str.split(" / ") if " / " in wl_str else ("-", "-")
+            # 5. Stosunek Główne / EOD / TP SL
+            wl_str = str(res.get('full_tp_sl', '-|-'))
+            if "|" in wl_str:
+                glowne_str, eod_str = wl_str.split("|")
+                glowne_zielone, glowne_czerwone = glowne_str.split("/")
+                eod_zielone, eod_czerwone = eod_str.split("/")
+            else:
+                glowne_zielone, glowne_czerwone = "-", "-"
+                eod_zielone, eod_czerwone = "-", "-"
             
-            tp = res['params'].get('take_profit', self.window.input_take_profit.text())
-            sl = res['params'].get('stop_loss', self.window.input_stop_loss.text())
+            # Pobieramy surowe wartości dla TP/SL
+            tp_raw = float(res['params'].get('take_profit', self.window.input_take_profit.text()))
+            sl_raw = float(res['params'].get('stop_loss', self.window.input_stop_loss.text()))
+            entry_dist = float(res['params'].get('first_trade_percent', self.window.input_first_trade_percent.text()))
+            
+            real_tp = tp_raw - entry_dist
+            real_sl = sl_raw + entry_dist
             
             html_text = f"""
             <div style='text-align: center;'>
-                <span style='color: #00e676; font-weight: bold; font-size: 14px;'>{zielone}</span>
+                <!-- Główne -->
+                <span title='Główne Wygrane' style='color: #00e676; font-weight: bold; font-size: 14px;'>{glowne_zielone}</span>
                 <span style='color: #9ca3af; font-weight: bold; font-size: 14px;'> / </span>
-                <span style='color: #ff4444; font-weight: bold; font-size: 14px;'>{czerwone}</span>
+                <span title='Główne Straty' style='color: #ff4444; font-weight: bold; font-size: 14px;'>{glowne_czerwone}</span>
+                
                 <span style='color: #9ca3af; font-size: 13px;'> &nbsp; i &nbsp; </span>
-                <span style='color: #3b82f6; font-weight: bold; font-size: 13px;'>{tp}% / {sl}%</span>
+                
+                <!-- EOD (nieco mniejsze i w pastelowych barwach) -->
+                <span title='Wygrane EOD' style='color: #a7f3d0; font-weight: bold; font-size: 12px;'>{eod_zielone}</span>
+                <span style='color: #9ca3af; font-weight: bold; font-size: 12px;'> / </span>
+                <span title='Straty EOD' style='color: #fca5a5; font-weight: bold; font-size: 12px;'>{eod_czerwone}</span>
+                
+                <span style='color: #9ca3af; font-size: 13px;'> &nbsp; i &nbsp; </span>
+                
+                <!-- Rzeczywisty TP/SL -->
+                <span title='Rzeczywisty TP / SL' style='color: #3b82f6; font-weight: bold; font-size: 13px;'>{real_tp:g}% / {real_sl:g}%</span>
             </div>
             """
             lbl_tpsl = QLabel(html_text)
