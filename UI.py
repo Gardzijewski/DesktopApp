@@ -981,7 +981,7 @@ class BacktesterApp:
         self.window.chk_close_eod.setChecked(True)
         form_layout.addRow(self.window.chk_close_eod)
 
-        self.window.input_close_hour = QLineEdit("23")
+        self.window.input_close_hour = QLineEdit("21")
         form_layout.addRow("Godzina zamknięcia dnia:", self.window.input_close_hour)
 
         # --- OKRES BACKTESTU ---
@@ -1001,23 +1001,23 @@ class BacktesterApp:
         self.window.chk_close_friday.setChecked(True)
         form_layout.addRow(self.window.chk_close_friday)
 
-        self.window.input_friday_close_hour = QLineEdit("23")
+        self.window.input_friday_close_hour = QLineEdit("21")
         form_layout.addRow("Godzina zamknięcia (piątek):", self.window.input_friday_close_hour)
 
         # --- MNOŻNIKI STRAT ---
         form_layout.addRow(create_header("MNOŻNIKI STRAT"))
 
-        self.window.input_multiplier_1 = QLineEdit("2")
+        self.window.input_multiplier_1 = QLineEdit("1")
         form_layout.addRow("Mnożnik po 1 stracie:", self.window.input_multiplier_1)
-        self.window.input_multiplier_2 = QLineEdit("2")
+        self.window.input_multiplier_2 = QLineEdit("1")
         form_layout.addRow("Mnożnik po 2 stratach:", self.window.input_multiplier_2)
-        self.window.input_multiplier_3 = QLineEdit("2")
+        self.window.input_multiplier_3 = QLineEdit("1")
         form_layout.addRow("Mnożnik po 3 stratach:", self.window.input_multiplier_3)
-        self.window.input_multiplier_4 = QLineEdit("2")
+        self.window.input_multiplier_4 = QLineEdit("1")
         form_layout.addRow("Mnożnik po 4 stratach:", self.window.input_multiplier_4)
-        self.window.input_multiplier_5 = QLineEdit("2")
+        self.window.input_multiplier_5 = QLineEdit("1")
         form_layout.addRow("Mnożnik po 5 stratach:", self.window.input_multiplier_5)
-        self.window.input_multiplier_6 = QLineEdit("2")
+        self.window.input_multiplier_6 = QLineEdit("1")
         form_layout.addRow("Mnożnik po 6 stratach:", self.window.input_multiplier_6)
 
         # Gigantyczny przycisk START
