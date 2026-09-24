@@ -1489,6 +1489,31 @@ class BacktesterApp:
                 elif trade['profit'] < 0: item_profit.setForeground(Qt.red)
             else:
                 item_profit = QTableWidgetItem("-")
+
+            is_yellow = trade.get('is_yellow', False)
+            is_white = "biała świeca" in str(trade.get('signal', '')).lower()
+
+            bg_color = None
+            text_color = None
+
+            if is_white:
+                bg_color = QColor(100, 100, 100)
+                text_color = QColor(0, 0, 0)
+                if trade['profit'] is not None:
+                    item_profit.setForeground(QColor(0, 100, 0) if trade['profit'] > 0 else QColor(150, 0, 0))
+
+            elif is_yellow:
+                bg_color = QColor(100, 80, 0)
+                text_color = QColor(255, 215, 0)
+                
+                if trade['profit'] is not None:
+                    item_profit.setForeground(QColor(0, 255, 0) if trade['profit'] > 0 else QColor(255, 100, 100))
+
+            if bg_color:
+                for item in (item_id, item_type, item_signal, item_date, item_price, item_qty, item_profit):
+                    item.setBackground(bg_color)
+                    if text_color and item != item_profit: 
+                        item.setForeground(text_color)
                 
             self.window.tableWidget.setItem(row_idx, 0, item_id)
             self.window.tableWidget.setItem(row_idx, 1, item_type)
@@ -1497,6 +1522,7 @@ class BacktesterApp:
             self.window.tableWidget.setItem(row_idx, 4, item_price)
             self.window.tableWidget.setItem(row_idx, 5, item_qty)
             self.window.tableWidget.setItem(row_idx, 6, item_profit)
+
 
     def run_backtest(self):
         """Pobiera dane, odpala bota i wyświetla wyniki."""

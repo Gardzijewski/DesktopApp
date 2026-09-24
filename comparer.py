@@ -15,15 +15,20 @@ class Comparer:
             found_exact_match = False
             best_match_py_trade = None
             best_match_py_index = None
+            best_score = -1
             
             tv_date_str = str(tv_trade["Data i godzina"]).strip()
             tv_day = tv_date_str.split(" ")[0] if " " in tv_date_str else tv_date_str
             tv_signal = str(tv_trade.get("Sygnał", "")).strip()
             tv_type = str(tv_trade.get("Typ", "")).strip()
             
+            is_tv_open = "główne" in tv_signal.lower()
+            is_tv_close = "zamknij" in tv_signal.lower() or "zamknięcie" in tv_signal.lower()
+            
             for py_index, py_trade in enumerate(trade_history):
                 if py_index in used_bot_ids:
                     continue
+                    
                 py_date_str = str(py_trade["date"]).strip()
                 py_day = py_date_str.split(" ")[0] if " " in py_date_str else py_date_str
                 py_signal = str(py_trade["signal"]).strip()
@@ -31,6 +36,11 @@ class Comparer:
                 is_exact_time = (py_date_str == tv_date_str)
                 is_same_day = (py_day == tv_day)
                 is_same_signal = (py_signal == tv_signal)
+                
+                is_bot_open = "główne" in py_signal.lower()
+                is_bot_close = "zamknij" in py_signal.lower() or "zamknięcie" in py_signal.lower()
+                
+                is_same_action = (is_tv_open and is_bot_open) or (is_tv_close and is_bot_close)
                 
                 price_match = False
                 try:
@@ -41,6 +51,8 @@ class Comparer:
                 except:
                     pass
 
+                current_match_score = -1
+
                 if is_exact_time and is_same_signal and price_match:
                     found_exact_match = True
                     best_match_py_trade = py_trade
@@ -48,6 +60,13 @@ class Comparer:
                     break 
                 
                 elif is_same_day and is_same_signal:
+                    current_match_score = 2
+                    
+                elif is_same_day and is_same_action:
+                    current_match_score = 1
+                
+                if current_match_score > best_score:
+                    best_score = current_match_score
                     best_match_py_trade = py_trade
                     best_match_py_index = py_index
 
@@ -69,7 +88,7 @@ class Comparer:
                     },
                     "bot": best_match_py_trade 
                 })
-                if best_match_py_trade:
+                if best_match_py_index is not None:
                     used_bot_ids.add(best_match_py_index)
         
         for py_index,py_trade in enumerate(trade_history):
