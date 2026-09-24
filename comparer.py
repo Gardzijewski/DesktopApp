@@ -9,17 +9,21 @@ class Comparer:
         trades_quantity = len(tradingview)
         matched_trades = 0
         odd_trades_list = []
+        used_bot_ids = set()
 
         for index, tv_trade in tradingview.iterrows():
             found_exact_match = False
             best_match_py_trade = None
+            best_match_py_index = None
             
             tv_date_str = str(tv_trade["Data i godzina"]).strip()
             tv_day = tv_date_str.split(" ")[0] if " " in tv_date_str else tv_date_str
             tv_signal = str(tv_trade.get("Sygnał", "")).strip()
             tv_type = str(tv_trade.get("Typ", "")).strip()
             
-            for py_trade in trade_history:
+            for py_index, py_trade in enumerate(trade_history):
+                if py_index in used_bot_ids:
+                    continue
                 py_date_str = str(py_trade["date"]).strip()
                 py_day = py_date_str.split(" ")[0] if " " in py_date_str else py_date_str
                 py_signal = str(py_trade["signal"]).strip()
@@ -31,27 +35,25 @@ class Comparer:
                 price_match = False
                 try:
                     if pd.notna(tv_trade["Cena"]) and py_trade["price"] is not None:
-                        roznica = abs(float(py_trade["price"]) - float(tv_trade["Cena"]))
-                        if roznica <= 10.0:
+                        deriviation = abs(float(py_trade["price"]) - float(tv_trade["Cena"]))
+                        if deriviation <= 10.0:
                             price_match = True
                 except:
                     pass
 
-                if is_exact_time and price_match:
+                if is_exact_time and is_same_signal and price_match:
                     found_exact_match = True
                     best_match_py_trade = py_trade
+                    best_match_py_index = py_index
                     break 
                 
-                elif is_same_day and is_same_signal and not found_exact_match:
+                elif is_same_day and is_same_signal:
                     best_match_py_trade = py_trade
-                    
-                elif is_same_day and price_match and ("Otwarta" in tv_signal or "Otwarta" in tv_type):
-                    found_exact_match = True
-                    best_match_py_trade = py_trade
-                    break
+                    best_match_py_index = py_index
 
             if found_exact_match:
                 matched_trades += 1
+                used_bot_ids.add(best_match_py_index)
             else:
                 profit_val = tv_trade["Zysk USD"] if pd.notna(tv_trade["Zysk USD"]) else None
                 
@@ -67,9 +69,29 @@ class Comparer:
                     },
                     "bot": best_match_py_trade 
                 })
-
-        whole_percentage = (matched_trades / trades_quantity) * 100 if trades_quantity > 0 else 0
+                if best_match_py_trade:
+                    used_bot_ids.add(best_match_py_index)
         
+        for py_index,py_trade in enumerate(trade_history):
+            if  py_index not in used_bot_ids:
+                dummy_tv = {
+                    "id": "-", "type": "-", "signal": "BRAK W TV",
+                    "date": "-", "price": None, "qty": None, "profit": None
+                }
+                odd_trades_list.append({
+                    "tv": dummy_tv,
+                    "bot": py_trade
+                })
+        total_unique = len(tradingview) + len(trade_history) - matched_trades
+        whole_percentage = (matched_trades / total_unique) * 100 if total_unique > 0 else 0
+        
+        def get_sort_date(item):
+            bot_date = item["bot"]["date"] if item["bot"] else ""
+            tv_date = item["tv"]["date"] if item["tv"] and item["tv"]["date"] != "-" else ""
+            return tv_date if tv_date else bot_date
+
+        odd_trades_list.sort(key=get_sort_date, reverse=True)
+
         return whole_percentage, odd_trades_list
 
     def PrepareFile(self, file_name):

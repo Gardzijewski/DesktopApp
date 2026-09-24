@@ -915,7 +915,7 @@ class BacktesterApp:
         symbol_layout = QHBoxLayout()
         symbol_layout.setContentsMargins(0, 0, 0, 0)
         
-        self.window.input_symbol = QLineEdit("US100")
+        self.window.input_symbol = QLineEdit("USTEC")
         
         self.btn_fetch_symbols = QPushButton("🔄")
         self.btn_fetch_symbols.setFixedWidth(40)
@@ -935,13 +935,13 @@ class BacktesterApp:
         self.window.chk_use_body = QCheckBox("Użyj korpusu świecy do kanału (zamiast knotów)")
         form_layout.addRow(self.window.chk_use_body)
 
-        self.window.input_start_hour = QLineEdit("8")
+        self.window.input_start_hour = QLineEdit("18")
         form_layout.addRow("Godzina startu strategii:", self.window.input_start_hour)
 
         self.window.input_start_minute = QLineEdit("0")
         form_layout.addRow("Minuta startu kanału:", self.window.input_start_minute)
 
-        self.window.input_channel_duration = QLineEdit("240")
+        self.window.input_channel_duration = QLineEdit("120")
         form_layout.addRow("Czas trwania kanału (min):", self.window.input_channel_duration)
 
         self.window.input_initial_capital = QLineEdit("100000")
@@ -962,19 +962,19 @@ class BacktesterApp:
         self.window.input_second_trade_stake = QLineEdit("0")
         form_layout.addRow("Stawka 2-giej transakcji (% 1-szej):", self.window.input_second_trade_stake)
 
-        self.window.input_take_profit = QLineEdit("100")
+        self.window.input_take_profit = QLineEdit("120")
         form_layout.addRow("Take Profit (%):", self.window.input_take_profit)
 
-        self.window.input_stop_loss = QLineEdit("0")
+        self.window.input_stop_loss = QLineEdit("20")
         form_layout.addRow("Stop Loss (%):", self.window.input_stop_loss)
 
         self.window.chk_allow_jump = QCheckBox("Pozwalaj na luki (gap) poza kanałem")
         form_layout.addRow(self.window.chk_allow_jump)
 
-        self.window.input_min_candle_height = QLineEdit("0")
+        self.window.input_min_candle_height = QLineEdit("10")
         form_layout.addRow("Min. wysokość kanału:", self.window.input_min_candle_height)
 
-        self.window.input_max_candle_height = QLineEdit("2000")
+        self.window.input_max_candle_height = QLineEdit("180")
         form_layout.addRow("Max. wysokość kanału:", self.window.input_max_candle_height)
 
         self.window.chk_close_eod = QCheckBox("Zamykaj pozycje na koniec dnia")
@@ -991,7 +991,7 @@ class BacktesterApp:
         self.window.chk_limit_period.setChecked(True)
         form_layout.addRow(self.window.chk_limit_period)
 
-        self.window.input_days_back = QLineEdit("730")
+        self.window.input_days_back = QLineEdit("365")
         form_layout.addRow("Dni wstecz do weryfikacji:", self.window.input_days_back)
 
         # --- ZAMYKANIE SESJI ---
