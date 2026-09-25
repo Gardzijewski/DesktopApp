@@ -193,7 +193,8 @@ class Backtester:
                     self.trade_was_shredded = False
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                     self.entry_bar_index = None
-
+                    self.already_opened_this_channel = True
+                    
             # 3. Konstrukcja ścieżki ceny
             dist_to_high = abs(high_price - open_price)
             dist_to_low = abs(open_price - low_price)
