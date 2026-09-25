@@ -73,6 +73,8 @@ class Backtester:
         self.main_trade_id = None
         self.second_trade_id = None
 
+        self.entry_bar_index = None
+
     def _log_trade(self, t_id, t_type, signal, date_obj, price, qty, open_price, close_price, high_price, low_price, profit=None):
         is_shredded = getattr(self, 'trade_was_shredded', False)
         
@@ -144,14 +146,55 @@ class Backtester:
 
             channel_top = row.Channel_Top
             channel_bottom = row.Channel_Bottom
-            
-            if actual_id.hour == self.start_hour and actual_id.minute == self.start_minute:
+
+            in_time_range = actual_id >= self.limit_time
+            is_new_channel_start = (actual_id.hour == self.start_hour and actual_id.minute == self.start_minute)
+
+            # 1. Reset flag nowego kanału
+            if is_new_channel_start:
                 self.already_opened_this_channel = False
                 self.second_opened_this_channel = False
 
-            in_time_range = actual_id >= self.limit_time
+            # ==================================
+            # 2. ZAMKNIĘCIE: NOWY KANAŁ (na samym starcie świecy)
+            # ==================================
+            if self.transaction_status != 0 and is_new_channel_start:
+                if self.entry_bar_index is not None and self.entry_bar_index < actual_id:
+                    won_amount = 0.0
+                    close_reason = "Zamknięcie pozycji - nowy kanał"
+                    print(f"🔄 [{actual_id}] Wymuszone zamknięcie starej pozycji przez wyrysowanie NOWEGO KANAŁU.")
+                    
+                    if self.transaction_status in [1, 2]:
+                        won_amount = (open_price - self.actual_entry) * self.actual_qty
+                        self.net_profit += won_amount
+                        self.eod_wins += 1 if won_amount > 0 else 0
+                        self.eod_loses += 1 if won_amount < 0 else 0
+                        self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji długiej", signal=close_reason, date_obj=actual_id, price=open_price, qty=self.actual_qty, profit=won_amount, open_price=open_price, close_price=close_price, high_price=high_price, low_price=low_price)
+                        
+                        if self.transaction_status == 2:
+                            won_amount_2 = (open_price - self.actual_entry_2) * self.actual_qty_2
+                            self.net_profit += won_amount_2
+                            self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji długiej", signal=close_reason, date_obj=actual_id, price=open_price, qty=self.actual_qty_2, profit=won_amount_2, open_price=open_price, close_price=close_price, high_price=high_price, low_price=low_price)
+                            
+                    elif self.transaction_status in [-1, -2]:
+                        won_amount = (self.actual_entry - open_price) * self.actual_qty
+                        self.net_profit += won_amount
+                        self.eod_wins += 1 if won_amount > 0 else 0
+                        self.eod_loses += 1 if won_amount < 0 else 0
+                        self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji krótkiej", signal=close_reason, date_obj=actual_id, price=open_price, qty=self.actual_qty, profit=won_amount, open_price=open_price, close_price=close_price, high_price=high_price, low_price=low_price)
+                        
+                        if self.transaction_status == -2:
+                            won_amount_2 = (self.actual_entry_2 - open_price) * self.actual_qty_2
+                            self.net_profit += won_amount_2
+                            self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji krótkiej", signal=close_reason, date_obj=actual_id, price=open_price, qty=self.actual_qty_2, profit=won_amount_2, open_price=open_price, close_price=close_price, high_price=high_price, low_price=low_price)
+                    
+                    self.white_candles += 1
+                    self.transaction_status = 0
+                    self.trade_was_shredded = False
+                    self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
+                    self.entry_bar_index = None
 
-            # 1. Konstrukcja ścieżki ceny
+            # 3. Konstrukcja ścieżki ceny
             dist_to_high = abs(high_price - open_price)
             dist_to_low = abs(open_price - low_price)
             
@@ -160,7 +203,7 @@ class Backtester:
             else:
                 price_path = [open_price, low_price, high_price, close_price]
 
-            # 2. Obliczenia progów (raz na świecę)
+            # 4. Obliczenia progów (raz na świecę)
             channel_height = 0
             buyEntry = sellEntry = mainBuyTP = mainBuySL = mainSellTP = mainSellSL = 0
             current_bar_is_shredder = False
@@ -179,7 +222,7 @@ class Backtester:
                     if high_price >= buyEntry and low_price <= sellEntry:
                         current_bar_is_shredder = True
 
-            # 3. POJEDYNCZA PĘTLA PO TICKACH W ŚWIECY
+            # 5. POJEDYNCZA PĘTLA PO TICKACH W ŚWIECY
             for tick in price_path:
                 
                 # === WEJŚCIA GŁÓWNE ===
@@ -204,6 +247,7 @@ class Backtester:
                             # Szukamy wejścia w Long
                             if tick >= buyEntry:
                                 self.transaction_status = 1
+                                self.entry_bar_index = actual_id
                                 just_opened_long = True
                                 self.actual_multiplier = multiplier
                                 self.actual_tp = mainBuyTP
@@ -227,6 +271,7 @@ class Backtester:
                             # Szukamy wejścia w Short
                             elif tick <= sellEntry:
                                 self.transaction_status = -1
+                                self.entry_bar_index = actual_id
                                 just_opened_short = True
                                 self.actual_multiplier = multiplier
                                 self.actual_tp = mainSellTP
@@ -395,20 +440,20 @@ class Backtester:
                             break
 
             # ==================================
-            # === ZAMKNIĘCIE SESJI (EOD) ===
+            # 6. ZAMKNIĘCIE SESJI (EOD) NA KONIEC ŚWIECY
             # ==================================
             if self.transaction_status != 0:
                 is_friday = actual_id.weekday() == 4
-                time_to_close = False
+                time_to_close_eod = False
                 
                 if is_friday and self.close_friday:
                     if actual_id.hour == self.friday_close_hour:
-                        time_to_close = True
+                        time_to_close_eod = True
                 elif self.close_eod:
                     if actual_id.hour == self.close_hour:
-                        time_to_close = True
+                        time_to_close_eod = True
                         
-                if time_to_close:
+                if time_to_close_eod:
                     won_amount = 0.0
                     close_reason = "Zamknięcie pozycji - koniec dnia(biała świeca)"
                     
@@ -441,6 +486,7 @@ class Backtester:
                     self.transaction_status = 0
                     self.trade_was_shredded = False
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
+                    self.entry_bar_index = None
 
     def get_summary_table(self):
         total_wins = self.main_wins + self.double_wins
