@@ -134,6 +134,9 @@ class Backtester:
         else:
             self.limit_time = self.df.index.min()
 
+        # Dodatkowa zmienna do śledzenia wejść w kanał po weekendach (zgodnie z TV)
+        self.was_in_channel_previous_bar = False
+        self.entry_channel_date = None
 
         for row in self.df.itertuples():
             just_opened_long = False
@@ -146,23 +149,50 @@ class Backtester:
 
             channel_top = row.Channel_Top
             channel_bottom = row.Channel_Bottom
-
             in_time_range = actual_id >= self.limit_time
-            is_new_channel_start = (actual_id.hour == self.start_hour and actual_id.minute == self.start_minute)
 
-            # 1. Reset flag nowego kanału
+            # ==================================
+            # 1. ZARZĄDZANIE DNIEM KANAŁU (Idealna kopia warunków TV z poprawką weekendową)
+            # ==================================
+            actual_minutes = actual_id.hour * 60 + actual_id.minute
+            start_minutes = self.start_hour * 60 + self.start_minute
+            
+            # Tworzymy unikalną datę dla tego kanału (niezależną od północy)
+            # Tworzymy unikalną datę dla tego kanału (niezależną od północy)
+            start_of_channel = actual_id.replace(hour=self.start_hour, minute=self.start_minute, second=0, microsecond=0)
+            if actual_minutes < start_minutes:
+                start_of_channel -= pd.Timedelta(days=1)
+            
+            end_of_channel = start_of_channel + pd.Timedelta(minutes=self.channel_duration)
+            is_in_channel_now = start_of_channel <= actual_id < end_of_channel
+            
+            # Definicja isNewChannelStart = isInChannelTime(time) and not isInChannelTime(time[1])
+            is_new_channel_start = is_in_channel_now and not getattr(self, 'was_in_channel_previous_bar', False)
+            self.was_in_channel_previous_bar = is_in_channel_now
+            
+            current_channel_date = start_of_channel.date()
+
             if is_new_channel_start:
                 self.already_opened_this_channel = False
                 self.second_opened_this_channel = False
+                # Domyślnie pozwalamy na wejścia w oba kierunki w nowym dniu
+                self.allowed_direction = 0
 
             # ==================================
-            # 2. ZAMKNIĘCIE: NOWY KANAŁ (na samym starcie świecy)
+            # 2. ZAMKNIĘCIE: NOWY KANAŁ (Twój pseudokod: Dzisiaj != Wczoraj)
             # ==================================
             if self.transaction_status != 0 and is_new_channel_start:
-                if self.entry_bar_index is not None and self.entry_bar_index < actual_id:
+                # Jeśli zlecenie pochodzi z innego "dnia kanału" (wczoraj != dzisiaj)
+                if getattr(self, 'entry_channel_date', None) is not None and self.entry_channel_date != current_channel_date:
+                    
+                    # WŁAŚCIWA BLOKADA: TV kasuje przeciwny kierunek, jeśli rano masz otwartą pozycję!
+                    if self.transaction_status in [1, 2]:
+                        self.allowed_direction = 1   # Mieliśmy Longa, skasowano Shorty - wolno zagrać tylko Longa
+                    elif self.transaction_status in [-1, -2]:
+                        self.allowed_direction = -1  # Mieliśmy Shorta, skasowano Longi - wolno zagrać tylko Shorta
+
                     won_amount = 0.0
                     close_reason = "Zamknięcie pozycji - nowy kanał"
-                    print(f"🔄 [{actual_id}] Wymuszone zamknięcie starej pozycji przez wyrysowanie NOWEGO KANAŁU.")
                     
                     if self.transaction_status in [1, 2]:
                         won_amount = (open_price - self.actual_entry) * self.actual_qty
@@ -192,9 +222,8 @@ class Backtester:
                     self.transaction_status = 0
                     self.trade_was_shredded = False
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
-                    self.entry_bar_index = None
-                    self.already_opened_this_channel = True
-                    
+                    self.entry_channel_date = None
+
             # 3. Konstrukcja ścieżki ceny
             dist_to_high = abs(high_price - open_price)
             dist_to_low = abs(open_price - low_price)
@@ -246,9 +275,9 @@ class Backtester:
                         
                         if not self.already_opened_this_channel:
                             # Szukamy wejścia w Long
-                            if tick >= buyEntry:
+                            if tick >= buyEntry and getattr(self, 'allowed_direction', 0) in [0, 1]:
                                 self.transaction_status = 1
-                                self.entry_bar_index = actual_id
+                                self.entry_channel_date = current_channel_date
                                 just_opened_long = True
                                 self.actual_multiplier = multiplier
                                 self.actual_tp = mainBuyTP
@@ -264,15 +293,14 @@ class Backtester:
                                 if current_bar_is_shredder:
                                     self.sussy_candles += 1
                                     self.trade_was_shredded = True
-                                    print(f"🟨 [{actual_id}] Wykryto żółtą świecę (Shredder Bar) na LONG!")
                                     
                                 self._log_trade(t_id=self.main_trade_id,t_type="Otwarcie pozycji długiej",signal="Główne Kupno", date_obj=actual_id, price=buyEntry, qty=self.actual_qty,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
-                                continue # Zabezpieczenie chronologii (TP/SL sprawdzane na następnym ticku)
+                                continue 
                                 
                             # Szukamy wejścia w Short
-                            elif tick <= sellEntry:
+                            elif tick <= sellEntry and getattr(self, 'allowed_direction', 0) in [0, -1]:
                                 self.transaction_status = -1
-                                self.entry_bar_index = actual_id
+                                self.entry_channel_date = current_channel_date
                                 just_opened_short = True
                                 self.actual_multiplier = multiplier
                                 self.actual_tp = mainSellTP
@@ -288,7 +316,6 @@ class Backtester:
                                 if current_bar_is_shredder:
                                     self.sussy_candles += 1
                                     self.trade_was_shredded = True
-                                    print(f"🟨 [{actual_id}] Wykryto żółtą świecę (Shredder Bar) na SHORT!")
                                     
                                 self._log_trade(t_id=self.main_trade_id, t_type="Otwarcie pozycji krótkiej", signal="Główne Sprzedaż",date_obj=actual_id, price=sellEntry,qty=self.actual_qty,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                                 continue
@@ -347,7 +374,8 @@ class Backtester:
                             self.trade_was_shredded = False
                             self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                             self.transaction_status = 0
-                            break # Zamknięto pozycję - opuszczamy ścieżkę ticków
+                            self.entry_channel_date = None
+                            break 
 
                         # STOP LOSS LONG
                         elif tick <= self.actual_sl:
@@ -366,7 +394,8 @@ class Backtester:
                             self.trade_was_shredded = False
                             self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                             self.transaction_status = 0
-                            break # Zamknięto pozycję - opuszczamy ścieżkę ticków
+                            self.entry_channel_date = None
+                            break 
 
                     # LOGIKA SHORT
                     elif self.transaction_status in [-1, -2]:
@@ -419,6 +448,7 @@ class Backtester:
                             self.trade_was_shredded = False
                             self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                             self.transaction_status = 0
+                            self.entry_channel_date = None
                             break
 
                         # STOP LOSS SHORT
@@ -438,6 +468,7 @@ class Backtester:
                             self.trade_was_shredded = False
                             self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
                             self.transaction_status = 0
+                            self.entry_channel_date = None
                             break
 
             # ==================================
@@ -487,7 +518,7 @@ class Backtester:
                     self.transaction_status = 0
                     self.trade_was_shredded = False
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None; self.actual_entry_2 = None
-                    self.entry_bar_index = None
+                    self.entry_channel_date = None
 
     def get_summary_table(self):
         total_wins = self.main_wins + self.double_wins
