@@ -65,7 +65,7 @@ def main():
             border: none;
         }
 
-        /* Przyciski */
+        /* Globalne Przyciski (Standaryzacja na #2962ff) */
         QPushButton { 
             background-color: #2962ff; 
             color: #ffffff; 
@@ -73,11 +73,44 @@ def main():
             border-radius: 6px; 
             padding: 12px 20px; 
             font-weight: bold; 
-            font-size: 15px;
+            font-size: 14px;
         }
         QPushButton:hover { background-color: #1e4bd8; }
-        QPushButton:pressed { background-color: #1538a6; }
+        QPushButton:pressed { 
+            background-color: #1538a6;
+            padding-top: 14px; 
+            padding-bottom: 10px;
+        }
 
+        /* Wielki przycisk START (specjalne ID) */
+        QPushButton#btnStart {
+            font-size: 18px; 
+            font-weight: 900; 
+            padding: 16px; 
+            margin-top: 25px; 
+            border-radius: 8px;
+        }
+
+        /* Przycisk Optymalizatora (specjalne ID) */
+        QPushButton#btnOpt {
+            background-color: #7b1fa2; /* Zachowany fioletowy dla sztucznej inteligencji */
+            font-size: 16px;
+        }
+        QPushButton#btnOpt:hover { background-color: #6a1b9a; }
+        QPushButton#btnOpt:pressed { 
+            background-color: #4a148c;
+            padding-top: 14px; padding-bottom: 10px;
+        }
+
+        /* Przycisk z wykresem i Excelem (specjalne ID) */
+        QPushButton#btnGreen {
+            background-color: #2e7d32; 
+        }
+        QPushButton#btnGreen:hover { background-color: #1b5e20; }
+        QPushButton#btnGreen:pressed { 
+            background-color: #0d3b11;
+            padding-top: 14px; padding-bottom: 10px;
+        }
         /* Tabele - czysto i czytelnie */
         QTableWidget { 
             background-color: #1a1a21; 

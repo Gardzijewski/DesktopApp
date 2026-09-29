@@ -381,7 +381,7 @@ class BacktesterApp:
         main_layout.addWidget(self.opt_progress)
         
         self.btn_start_opt = QPushButton("🤖 URUCHOM SZTUCZNĄ INTELIGENCJĘ")
-        self.btn_start_opt.setStyleSheet("background-color: #7b1fa2; font-size: 16px;")
+        self.btn_start_opt.setObjectName("btnOpt")
         self.btn_start_opt.clicked.connect(self.start_optimization)
         main_layout.addWidget(self.btn_start_opt)
         
@@ -671,10 +671,7 @@ class BacktesterApp:
             
             # 7. Przycisk Kopiowania
             btn_copy = QPushButton("📥 Skopiuj do ustawień")
-            btn_copy.setStyleSheet("""
-                QPushButton { background-color: #2979ff; color: white; font-weight: bold; border-radius: 4px; padding: 5px; }
-                QPushButton:hover { background-color: #1565c0; }
-            """)
+            btn_copy.setObjectName("btnCopy")
             btn_copy.setCursor(Qt.PointingHandCursor)
             btn_copy.clicked.connect(lambda checked, p=res['params']: self.apply_optimized_settings(p))
 
@@ -830,6 +827,12 @@ class BacktesterApp:
 
         # --- USTAWIENIA GŁÓWNE I WYBÓR DOSTAWCY ---
         form_layout.addRow(create_header("DANE LOGOWANIA"))
+
+        # 1. TWORZENIE WSKAŹNIKA STATUSU
+        self.status_label = QLabel("🔴 BRAK POŁĄCZENIA")
+        self.status_label.setStyleSheet("color: #ff4444; font-weight: bold; font-size: 14px;")
+        
+        # Tworzymy poziomy układ, by obok rozwijanej listy zmieścił
         
         self.window.combo_provider = QComboBox()
         self.window.combo_provider.addItems(["Capital", "cTrader"])
@@ -880,7 +883,6 @@ class BacktesterApp:
         
         # Przycisk ląduje na samym dole, pod tokenem, tak jak w normalnych aplikacjach
         self.btn_auto_auth = QPushButton("🔑 POŁĄCZ Z CTRADER (AUTORYZUJ)")
-        self.btn_auto_auth.setStyleSheet("background-color: #0088cc; font-weight: bold; padding: 12px; margin-top: 5px;")
         self.btn_auto_auth.clicked.connect(self.run_auto_auth)
         self.btn_auto_auth.setCursor(Qt.PointingHandCursor)
 
@@ -920,7 +922,6 @@ class BacktesterApp:
         self.btn_fetch_symbols = QPushButton("🔄")
         self.btn_fetch_symbols.setFixedWidth(40)
         self.btn_fetch_symbols.setToolTip("Pobierz listę rynków z cTrader")
-        self.btn_fetch_symbols.setStyleSheet("background-color: #3b82f6; font-size: 16px; border-radius: 4px;")
         self.btn_fetch_symbols.clicked.connect(self.load_symbols_to_autocomplete)
         
         symbol_layout.addWidget(self.window.input_symbol)
@@ -1022,19 +1023,8 @@ class BacktesterApp:
 
         # Gigantyczny przycisk START
         self.window.btn_start = QPushButton("🚀 START BACKTESTU")
-        self.window.btn_start.setStyleSheet("""
-            QPushButton {
-                background-color: #2962ff; 
-                color: white; 
-                font-weight: 900; 
-                font-size: 18px; 
-                padding: 16px; 
-                margin-top: 25px; 
-                border-radius: 8px;
-            }
-            QPushButton:hover { background-color: #1e4bd8; }
-            QPushButton:pressed { background-color: #1538a6; }
-        """)
+        self.window.btn_start.setObjectName("btnStart")
+
         form_layout.addRow(self.window.btn_start)
 
         # Pakujemy kartę między sprężyny i zabezpieczamy od dołu
@@ -1055,19 +1045,11 @@ class BacktesterApp:
         center_layout = QVBoxLayout(self.main_center_panel)
 
         self.btn_show_dd = QPushButton("📈 Pokaż Wykres Kapitału")
-        self.btn_show_dd.setStyleSheet("""
-            QPushButton {
-                background-color: green; 
-                color: white; 
-                font-weight: bold; 
-                padding: 10px; 
-                border-radius: 6px;
-                margin-bottom: 5px;
-            }
-        """)
+        self.btn_show_dd.setObjectName("btnGreen")
+
         self.btn_show_dd.clicked.connect(self.show_equity_chart)
         center_layout.addWidget(self.btn_show_dd)
-
+        
         # 2. Tabela Podsumowująca (na górze)
         self.summary_table = QTableWidget()
         self.summary_table.setColumnCount(2)
@@ -1088,15 +1070,19 @@ class BacktesterApp:
         self.window.tableWidget.verticalHeader().setVisible(False)
         self.window.tableWidget.setEditTriggers(QTableWidget.NoEditTriggers)
 
-        # Mądre skalowanie szerokości kolumn
+        # Mądre skalowanie szerokości kolumn i zawijanie tekstu
         header = self.window.tableWidget.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.Stretch) # Domyślnie rozciąga wszystko na pełną szerokość
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents) # "Nr" - dopasowane do małej liczby
-        header.setSectionResizeMode(1, QHeaderView.ResizeToContents) # "Typ" - dopasowane do tekstu
-        header.setSectionResizeMode(2, QHeaderView.ResizeToContents) # "Sygnał" - dopasowane do tekstu
+        
+        # Wymusza by KAŻDA kolumna dopasowała się do najszerszego napisu
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        
+        # Ostatnia kolumna (Zysk) dociąga tabelę do prawej krawędzi ekranu
+        header.setStretchLastSection(True)
+
+        # Kluczowe: Pozwala na zawijanie bardzo długich tekstów w wielu rzędach
+        self.window.tableWidget.setWordWrap(True)
 
         center_layout.addWidget(self.window.tableWidget)
-
     def setup_comparer_ui(self):
         """Tworzy dynamicznie interfejs porównywarki w prawym panelu."""
         right_layout = QVBoxLayout(self.main_right_panel)
@@ -1112,7 +1098,6 @@ class BacktesterApp:
 
         self.btn_compare = QPushButton("2. Porównaj Wyniki")
         self.btn_compare.clicked.connect(self.run_comparison)
-        self.btn_compare.setStyleSheet("background-color: #00509e; font-weight: bold; padding: 10px;")
         right_layout.addWidget(self.btn_compare)
 
         self.compare_stats_table = QTableWidget()
@@ -1131,21 +1116,39 @@ class BacktesterApp:
 
         tables_layout = QHBoxLayout()
         
-        # Tabela 1: TradingView
+        # --- Tabela 1: TradingView ---
         self.tv_mismatch_table = QTableWidget()
         self.tv_mismatch_table.setColumnCount(5)
         self.tv_mismatch_table.setHorizontalHeaderLabels(["TV Sygnał", "Data", "Cena", "Ilość", "Zysk ($)"])
-        self.tv_mismatch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        
+        tv_header = self.tv_mismatch_table.horizontalHeader()
+        tv_header.setSectionResizeMode(QHeaderView.Interactive) # Pozwala użytkownikowi ręcznie zmieniać szerokość w razie W
+        tv_header.setSectionResizeMode(0, QHeaderView.ResizeToContents) # Sygnał (dopasowuje do np. "Zamknięcie pozycji...")
+        tv_header.setSectionResizeMode(1, QHeaderView.ResizeToContents) # Data
+        tv_header.setSectionResizeMode(2, QHeaderView.Stretch) # Cena - rozciąga się na puste pole
+        tv_header.setSectionResizeMode(3, QHeaderView.Stretch) # Ilość - rozciąga się na puste pole
+        tv_header.setSectionResizeMode(4, QHeaderView.Stretch) # Zysk - rozciąga się na puste pole
+        
         self.tv_mismatch_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.tv_mismatch_table.verticalHeader().setVisible(False)
+        self.tv_mismatch_table.setWordWrap(True)
         
-        # Tabela 2: Bot Python
+        # --- Tabela 2: Bot Python ---
         self.bot_mismatch_table = QTableWidget()
         self.bot_mismatch_table.setColumnCount(5)
         self.bot_mismatch_table.setHorizontalHeaderLabels(["Bot Sygnał", "Data", "Cena", "Ilość", "Zysk ($)"])
-        self.bot_mismatch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        
+        bot_header = self.bot_mismatch_table.horizontalHeader()
+        bot_header.setSectionResizeMode(QHeaderView.Interactive)
+        bot_header.setSectionResizeMode(0, QHeaderView.ResizeToContents) # Sygnał
+        bot_header.setSectionResizeMode(1, QHeaderView.ResizeToContents) # Data
+        bot_header.setSectionResizeMode(2, QHeaderView.Stretch) # Cena
+        bot_header.setSectionResizeMode(3, QHeaderView.Stretch) # Ilość
+        bot_header.setSectionResizeMode(4, QHeaderView.Stretch) # Zysk
+        
         self.bot_mismatch_table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.bot_mismatch_table.verticalHeader().setVisible(False)
+        self.bot_mismatch_table.setWordWrap(True)
 
         tables_layout.addWidget(self.tv_mismatch_table)
         tables_layout.addWidget(self.bot_mismatch_table)
@@ -1155,10 +1158,7 @@ class BacktesterApp:
         self.bot_mismatch_table.itemClicked.connect(self.show_candle_details)
         # --- PRZYCISK DEWELOPERSKI (Eksport do Excela) ---
         self.btn_export_excel = QPushButton("💾 Eksportuj rozjazdy do Excela")
-        self.btn_export_excel.setStyleSheet("""
-            QPushButton { background-color: #2e7d32; color: white; font-weight: bold; border-radius: 4px; padding: 10px; margin-top: 10px; }
-            QPushButton:hover { background-color: #1b5e20; }
-        """)
+        self.btn_export_excel.setObjectName("btnGreen")
         self.btn_export_excel.clicked.connect(self.export_mismatches)
         self.btn_export_excel.setVisible(False) # Domyślnie ukryty, pojawia się tylko gdy są błędy
         right_layout.addWidget(self.btn_export_excel)
@@ -1287,6 +1287,36 @@ class BacktesterApp:
                     self.bot_mismatch_table.setItem(row_idx, 2, item_price)
                     self.bot_mismatch_table.setItem(row_idx, 3, item_qty)
                     self.bot_mismatch_table.setItem(row_idx, 4, item_profit)
+                    # ========================================================
+                    # === NOWOŚĆ: INTELIGENTNE KOLOROWANIE POJEDYNCZYCH KOMÓREK ===
+                    # ========================================================
+                    mismatch_bg = QColor(255, 60, 60, 70) # Przygaszony, półprzezroczysty czerwony
+                    
+                    for col in range(3):
+                        tv_itm = self.tv_mismatch_table.item(row_idx, col)
+                        bot_itm = self.bot_mismatch_table.item(row_idx, col)
+                        
+                        if tv_itm and bot_itm:
+                            tv_text = tv_itm.text().strip()
+                            # Usuwamy ikonę żółtej świecy, żeby nie psuła porównania sygnału
+                            bot_text = bot_itm.text().replace("🟨 ", "").strip()
+                            is_mismatch = False
+                            
+                            # Próbujemy najpierw porównać to jako liczby (Cena, Ilość, Zysk)
+                            # Zapobiega fałszywym błędom typu "10.5" != "10.50"
+                            try:
+                                if float(tv_text) != float(bot_text):
+                                    is_mismatch = True
+                            except ValueError:
+                                # Jeśli to tekst (Data, Sygnał) - porównujemy jako czysty tekst
+                                if tv_text != bot_text:
+                                    is_mismatch = True
+                                    
+                            # Jeśli wykryto rozjazd, malujemy komórki w OBU tabelach
+                            if is_mismatch:
+                                tv_itm.setBackground(mismatch_bg)
+                                bot_itm.setBackground(mismatch_bg)
+                    # ========================================================
                 else:
                     # Bot przegapił to wejście! Wypełniamy komórki na szaro.
                     for col in range(5):
@@ -1577,7 +1607,13 @@ class BacktesterApp:
                 timeframe=settings['timeframe'], 
                 days_back=settings['days_back']
             )
+            
+            self.status_label.setText(f"🟢 POŁĄCZONO ({provider})")
+            self.status_label.setStyleSheet("color: #00e676; font-weight: bold; font-size: 14px;")
+            
         except ValueError as e:
+            self.status_label.setText("🔴 BŁĄD POŁĄCZENIA")
+            self.status_label.setStyleSheet("color: #ff4444; font-weight: bold; font-size: 14px;")
             QMessageBox.critical(self.window, "Błąd Autoryzacji", str(e))
             return
         
