@@ -33,6 +33,11 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
     active_channel_top = np.nan
     active_channel_bot = np.nan
     channel_candles_left = 0
+    
+    # Przechowywanie dnia startu kanału, by kasować wczorajsze EOD
+    entry_channel_day = -1
+    entry_channel_month = -1
+    allowed_direction = 0
 
     for i in range(len(data)):
         minute = data[i, 0]
@@ -49,9 +54,13 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
         just_opened_long = False
         just_opened_short = False
 
-        if hour == start_hour and minute == start_minute:
+        # --- ZARZĄDZANIE KANAŁEM (Start) ---
+        is_channel_start = (hour == start_hour and minute == start_minute)
+        
+        if is_channel_start:
             already_opened_this_channel = False
             second_opened_this_channel = False
+            allowed_direction = 0
             
             if i >= candle_count:
                 c_top = -999999.0
@@ -72,7 +81,7 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
                 active_channel_bot = c_bot
                 channel_candles_left = time_limit + 1 
 
-        # Wygaśnięcie kanału
+        # Wygaśnięcie kanału (limity)
         if channel_candles_left > 0:
             channel_top = active_channel_top
             channel_bot = active_channel_bot
@@ -82,21 +91,81 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
             channel_bot = np.nan
             active_channel_top = np.nan
             active_channel_bot = np.nan
-                
-        # === OTWIERANIE GŁÓWNYCH POZYCJI ===
-        if transaction_status == 0:
-            if channel_bot == channel_bot and channel_top == channel_top:
-                channel_height = channel_top - channel_bot
-                        
-                if min_candle_height <= channel_height <= max_candle_height:
-                    buyEntry = channel_top + channel_height * entry_height
-                    sellEntry = channel_bot - channel_height * entry_height
-                    
-                    mainBuyTP = channel_top + channel_height * tp
-                    mainBuySL = channel_bot - channel_height * sl
-                    mainSellTP = channel_bot - channel_height * tp
-                    mainSellSL = channel_top + channel_height * sl
 
+        # --- ZAMKNIĘCIE: NOWY KANAŁ (Wczoraj vs Dzisiaj) ---
+        if transaction_status != 0 and is_channel_start:
+            if entry_channel_day != -1 and (entry_channel_day != day or entry_channel_month != month):
+                
+                if transaction_status in [1, 2]: allowed_direction = 1
+                elif transaction_status in [-1, -2]: allowed_direction = -1
+
+                won_amount = 0.0
+                if transaction_status in [1, 2]:
+                    won_amount = (open_price - actual_entry) * actual_qty
+                    net_profit += won_amount
+                    if won_amount > 0: eod_wins += 1
+                    else: eod_loses += 1
+                    if transaction_status == 2:
+                        won_amount_2 = (open_price - actual_entry_2) * actual_qty_2
+                        net_profit += won_amount_2
+                        
+                elif transaction_status in [-1, -2]:
+                    won_amount = (actual_entry - open_price) * actual_qty
+                    net_profit += won_amount
+                    if won_amount > 0: eod_wins += 1
+                    else: eod_loses += 1
+                    if transaction_status == -2:
+                        won_amount_2 = (actual_entry_2 - open_price) * actual_qty_2
+                        net_profit += won_amount_2
+                
+                white_candles += 1
+                transaction_status = 0
+                trade_was_shredded = False
+                actual_sl = 0.0; actual_tp = 0.0; actual_entry = 0.0; actual_entry_2 = 0.0
+                entry_channel_day = -1; entry_channel_month = -1
+
+        # --- KONSTRUKCJA TRAJEKTORII ŚWIECY ---
+        # Ustalenie kolejności iteracji ticków
+        dist_to_high = abs(high_price - open_price)
+        dist_to_low = abs(open_price - low_price)
+        
+        # Numba nie potrafi dynamicznie robić `for tick in list`, więc symulujemy to manualnie.
+        # Definiujemy 4 ticki
+        t1 = open_price
+        if dist_to_high <= dist_to_low:
+            t2 = high_price; t3 = low_price
+        else:
+            t2 = low_price; t3 = high_price
+        t4 = close_price
+        
+        ticks = (t1, t2, t3, t4)
+
+        # Progi
+        channel_height = 0.0
+        buyEntry = sellEntry = mainBuyTP = mainBuySL = mainSellTP = mainSellSL = 0.0
+        current_bar_is_shredder = False
+
+        if channel_bot == channel_bot and channel_top == channel_top: # Check if not NaN
+            channel_height = channel_top - channel_bot
+            if min_candle_height <= channel_height <= max_candle_height:
+                buyEntry = channel_top + channel_height * entry_height
+                sellEntry = channel_bot - channel_height * entry_height
+                
+                mainBuyTP = channel_top + channel_height * tp
+                mainBuySL = channel_bot - channel_height * sl
+                mainSellTP = channel_bot - channel_height * tp
+                mainSellSL = channel_top + channel_height * sl
+                
+                if high_price >= buyEntry and low_price <= sellEntry:
+                    current_bar_is_shredder = True
+
+        # --- PĘTLA TICKÓW ---
+        for tick in ticks:
+            
+            # === WEJŚCIA ===
+            if transaction_status == 0:
+                if channel_height > 0.0 and min_candle_height <= channel_height <= max_candle_height:
+                    
                     if actual_losestreak == 0: multiplier = 1.0
                     elif actual_losestreak == 1: multiplier = multiplier_1
                     elif actual_losestreak == 2: multiplier = multiplier_2
@@ -104,39 +173,184 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
                     elif actual_losestreak == 4: multiplier = multiplier_4
                     elif actual_losestreak == 5: multiplier = multiplier_5
                     else: multiplier = multiplier_1
-                    
-                    lot_size = entry_amount * multiplier
 
                     if not already_opened_this_channel:
-                        if high_price >= buyEntry and low_price <= sellEntry:
-                            trade_was_shredded = True
-
-                    if high_price >= buyEntry and not already_opened_this_channel:
-                        transaction_status = 1
-                        just_opened_long = True
-                        actual_multiplier = multiplier
-                        actual_tp = mainBuyTP
-                        actual_sl = mainBuySL
-                        actual_entry = buyEntry
-                        already_opened_this_channel = True
-                        distance_tp = channel_height * tp
-                        actual_qty = (entry_amount * multiplier) / distance_tp if distance_tp != 0 else 0
-                        
-                    elif low_price <= sellEntry and not already_opened_this_channel:
-                        transaction_status = -1
-                        just_opened_short = True
-                        actual_multiplier = multiplier
-                        actual_tp = mainSellTP
-                        actual_sl = mainSellSL
-                        actual_entry = sellEntry
-                        already_opened_this_channel = True
-                        distance_tp = channel_height * tp
-                        actual_qty = (entry_amount * multiplier) / distance_tp if distance_tp != 0 else 0
+                        # LONG
+                        if tick >= buyEntry and allowed_direction in [0, 1]:
+                            transaction_status = 1
+                            entry_channel_day = day
+                            entry_channel_month = month
+                            just_opened_long = True
+                            actual_multiplier = multiplier
+                            
+                            # Gaps
+                            if tick == open_price and open_price > buyEntry: exec_entry = open_price
+                            else: exec_entry = buyEntry
+                            
+                            actual_entry = exec_entry
+                            actual_tp = mainBuyTP
+                            actual_sl = mainBuySL
+                            already_opened_this_channel = True
+                            distance_tp = channel_height * tp
+                            actual_qty = (entry_amount * multiplier) / distance_tp if distance_tp != 0 else 0
+                            
+                            if current_bar_is_shredder:
+                                trade_was_shredded = True
                                 
-        # === ZAMYKANIE EOD (KONIEC DNIA) ===
+                        # SHORT
+                        elif tick <= sellEntry and allowed_direction in [0, -1]:
+                            transaction_status = -1
+                            entry_channel_day = day
+                            entry_channel_month = month
+                            just_opened_short = True
+                            actual_multiplier = multiplier
+                            
+                            # Gaps
+                            if tick == open_price and open_price < sellEntry: exec_entry = open_price
+                            else: exec_entry = sellEntry
+                            
+                            actual_entry = exec_entry
+                            actual_tp = mainSellTP
+                            actual_sl = mainSellSL
+                            already_opened_this_channel = True
+                            distance_tp = channel_height * tp
+                            actual_qty = (entry_amount * multiplier) / distance_tp if distance_tp != 0 else 0
+                            
+                            if current_bar_is_shredder:
+                                trade_was_shredded = True
+            
+            # === WYJŚCIA LUB DRUGIE WEJŚCIA ===
+            if transaction_status != 0:
+                
+                # LOGIKA LONG
+                if transaction_status in [1, 2]:
+                    # Drugie Wejście
+                    if transaction_status == 1 and not second_opened_this_channel and second_trade_stake > 0 and not just_opened_long:
+                        secondBuyEntry = channel_top - channel_height * second_trade_procent
+                        if tick <= secondBuyEntry:
+                            actual_entry_2 = secondBuyEntry
+                            dist_to_second_tp = actual_tp - secondBuyEntry
+                            stake_multiplier = second_trade_stake / 100.0 
+                            actual_qty_2 = (entry_amount * actual_multiplier * stake_multiplier) / dist_to_second_tp if dist_to_second_tp != 0 else 0
+                            second_opened_this_channel = True
+                            transaction_status = 2
+                                    
+                    # Take Profit
+                    if tick >= actual_tp:
+                        exec_price = open_price if (tick == open_price and open_price > actual_tp) else actual_tp
+                        won_amount_1 = (exec_price - actual_entry) * actual_qty
+                        is_fake_win = trade_was_shredded and won_amount_1 > 0
+                        
+                        if is_fake_win:
+                            estimated_loss_dist = channel_height * (1.0 + entry_height + sl)
+                            won_amount_1 = -1 * estimated_loss_dist * actual_qty
+                            main_loses += 1
+                        else:
+                            main_wins += 1
+                            
+                        net_profit += won_amount_1
+                        
+                        if transaction_status == 2:
+                            won_amount_2 = (exec_price - actual_entry_2) * actual_qty_2
+                            if is_fake_win:
+                                won_amount_2 = -abs(won_amount_2) 
+                                double_loses += 1
+                            else:
+                                double_wins += 1
+                            net_profit += won_amount_2
+                            
+                        if is_fake_win: actual_losestreak += 1
+                        else: actual_losestreak = 0
+                            
+                        trade_was_shredded = False
+                        actual_sl = 0.0; actual_tp = 0.0; actual_entry = 0.0; actual_entry_2 = 0.0
+                        transaction_status = 0
+                        entry_channel_day = -1; entry_channel_month = -1
+
+                    # Stop Loss
+                    elif tick <= actual_sl:
+                        exec_price = open_price if (tick == open_price and open_price < actual_sl) else actual_sl
+                        won_amount_1 = (exec_price - actual_entry) * actual_qty
+                        net_profit += won_amount_1
+                        main_loses += 1
+                        
+                        if transaction_status == 2:
+                            won_amount_2 = (exec_price - actual_entry_2) * actual_qty_2
+                            net_profit += won_amount_2
+                            double_loses += 1
+                            
+                        actual_losestreak += 1
+                        trade_was_shredded = False
+                        actual_sl = 0.0; actual_tp = 0.0; actual_entry = 0.0; actual_entry_2 = 0.0
+                        transaction_status = 0
+                        entry_channel_day = -1; entry_channel_month = -1
+
+                # LOGIKA SHORT
+                elif transaction_status in [-1, -2]:
+                    # Drugie Wejście
+                    if transaction_status == -1 and not second_opened_this_channel and second_trade_stake > 0 and not just_opened_short:
+                        secondSellEntry = channel_bot + channel_height * second_trade_procent
+                        if tick >= secondSellEntry:
+                            actual_entry_2 = secondSellEntry
+                            dist_to_second_tp = secondSellEntry - actual_tp
+                            stake_multiplier = second_trade_stake / 100.0 
+                            actual_qty_2 = (entry_amount * actual_multiplier * stake_multiplier) / dist_to_second_tp if dist_to_second_tp != 0 else 0
+                            second_opened_this_channel = True
+                            transaction_status = -2
+                        
+                    # Take Profit
+                    if tick <= actual_tp:
+                        exec_price = open_price if (tick == open_price and open_price < actual_tp) else actual_tp
+                        won_amount_1 = (actual_entry - exec_price) * actual_qty
+                        is_fake_win = trade_was_shredded and won_amount_1 > 0
+                        
+                        if is_fake_win:
+                            estimated_loss_dist = channel_height * (1.0 + entry_height + sl)
+                            won_amount_1 = -1 * estimated_loss_dist * actual_qty
+                            main_loses += 1
+                        else:
+                            main_wins += 1
+                            
+                        net_profit += won_amount_1
+                        
+                        if transaction_status == -2:
+                            won_amount_2 = (actual_entry_2 - exec_price) * actual_qty_2
+                            if is_fake_win:
+                                won_amount_2 = -abs(won_amount_2)
+                                double_loses += 1
+                            else:
+                                double_wins += 1
+                            net_profit += won_amount_2
+                            
+                        if is_fake_win: actual_losestreak += 1
+                        else: actual_losestreak = 0
+                            
+                        trade_was_shredded = False
+                        actual_sl = 0.0; actual_tp = 0.0; actual_entry = 0.0; actual_entry_2 = 0.0
+                        transaction_status = 0
+                        entry_channel_day = -1; entry_channel_month = -1
+                        
+                    # Stop Loss
+                    elif tick >= actual_sl:
+                        exec_price = open_price if (tick == open_price and open_price > actual_sl) else actual_sl
+                        won_amount_1 = (actual_entry - exec_price) * actual_qty
+                        net_profit += won_amount_1
+                        main_loses += 1
+                        
+                        if transaction_status == -2:
+                            won_amount_2 = (actual_entry_2 - exec_price) * actual_qty_2
+                            net_profit += won_amount_2
+                            double_loses += 1
+                            
+                        actual_losestreak += 1
+                        trade_was_shredded = False
+                        actual_sl = 0.0; actual_tp = 0.0; actual_entry = 0.0; actual_entry_2 = 0.0
+                        transaction_status = 0
+                        entry_channel_day = -1; entry_channel_month = -1
+
+        # === ZAMYKANIE EOD (KONIEC DNIA) - NA ZAMKNIĘCIU ŚWIECY ===
         if transaction_status != 0:
             time_to_close = False
-            
             if is_friday == 1 and close_friday:
                 if hour == friday_close_hour:
                     time_to_close = True
@@ -146,166 +360,31 @@ def faster_loop(data, start_hour, start_minute, entry_amount, sl, tp, min_candle
                     
             if time_to_close:
                 won_amount = 0.0
-                
                 if transaction_status in [1, 2]:
                     won_amount = (close_price - actual_entry) * actual_qty
                     net_profit += won_amount
-                    
-                elif transaction_status in [-1, -2]:
-                    won_amount = (actual_entry - close_price) * actual_qty
-                    net_profit += won_amount
-                    
-                if won_amount > 0: eod_wins += 1
-                elif won_amount < 0: eod_loses += 1
-                white_candles += 1
-
-                if transaction_status in [2, -2]:
                     if transaction_status == 2:
                         won_amount_2 = (close_price - actual_entry_2) * actual_qty_2
                         net_profit += won_amount_2
-                    else:
+                elif transaction_status in [-1, -2]:
+                    won_amount = (actual_entry - close_price) * actual_qty
+                    net_profit += won_amount
+                    if transaction_status == -2:
                         won_amount_2 = (actual_entry_2 - close_price) * actual_qty_2
                         net_profit += won_amount_2
-                
-                transaction_status = 0
-                trade_was_shredded = False
-                actual_sl = 0.0
-                actual_tp = 0.0
-                actual_entry = 0.0
-                actual_entry_2 = 0.0
-                continue
-
-        # === LOGIKA LONG ===
-        if transaction_status in [1, 2]:
-            
-            if transaction_status == 1 and not second_opened_this_channel and second_trade_stake > 0 and not just_opened_long:
-                secondBuyEntry = channel_top - channel_height * second_trade_procent
-                if low_price <= secondBuyEntry:
-                    actual_entry_2 = secondBuyEntry
-                    dist_to_second_tp = actual_tp - secondBuyEntry
-                    stake_multiplier = second_trade_stake / 100.0 
-                    actual_qty_2 = (entry_amount * actual_multiplier * stake_multiplier) / dist_to_second_tp if dist_to_second_tp != 0 else 0
-                    second_opened_this_channel = True
-                    transaction_status = 2
-                                    
-            if high_price >= actual_tp:
-                won_amount_1 = (actual_tp - actual_entry) * actual_qty
-                is_fake_win = trade_was_shredded and won_amount_1 > 0
-                
-                if is_fake_win:
-                    estimated_loss_dist = channel_height * (1.0 + entry_height + sl)
-                    won_amount_1 = -1 * estimated_loss_dist * actual_qty
-                    main_loses += 1
-                else:
-                    main_wins += 1
-                    
-                net_profit += won_amount_1
-                
-                if transaction_status == 2:
-                    won_amount_2 = (actual_tp - actual_entry_2) * actual_qty_2
-                    if is_fake_win:
-                        won_amount_2 = -abs(won_amount_2) 
-                        double_loses += 1
-                    else:
-                        double_wins += 1
                         
-                    net_profit += won_amount_2
-                    
-                if is_fake_win: actual_losestreak += 1
-                else: actual_losestreak = 0
-                    
-                trade_was_shredded = False
-                actual_sl = 0.0
-                actual_tp = 0.0
-                actual_entry = 0.0 
-                actual_entry_2 = 0.0
+                if won_amount > 0: eod_wins += 1
+                elif won_amount < 0: eod_loses += 1
+                white_candles += 1
+                
                 transaction_status = 0
-
-            elif low_price <= actual_sl:
-                won_amount_1 = (actual_sl - actual_entry) * actual_qty
-                net_profit += won_amount_1
-                main_loses += 1
-                
-                if transaction_status == 2:
-                    won_amount_2 = (actual_sl - actual_entry_2) * actual_qty_2
-                    net_profit += won_amount_2
-                    double_loses += 1
-                    
-                actual_losestreak += 1
                 trade_was_shredded = False
-                actual_sl = 0.0 
-                actual_tp = 0.0
-                actual_entry = 0.0
-                actual_entry_2 = 0.0
-                transaction_status = 0
+                actual_sl = 0.0; actual_tp = 0.0; actual_entry = 0.0; actual_entry_2 = 0.0
+                entry_channel_day = -1; entry_channel_month = -1
 
-        # === LOGIKA SHORT ===
-        if transaction_status in [-1, -2]:
-            
-            if transaction_status == -1 and not second_opened_this_channel and second_trade_stake > 0 and not just_opened_short:
-                secondSellEntry = channel_bot + channel_height * second_trade_procent
-                if high_price >= secondSellEntry:
-                    actual_entry_2 = secondSellEntry
-                    dist_to_second_tp = secondSellEntry - actual_tp
-                    stake_multiplier = second_trade_stake / 100.0 
-                    actual_qty_2 = (entry_amount * actual_multiplier * stake_multiplier) / dist_to_second_tp if dist_to_second_tp != 0 else 0
-                    second_opened_this_channel = True
-                    transaction_status = -2
-                
-            if low_price <= actual_tp:
-                won_amount_1 = (actual_entry - actual_tp) * actual_qty
-                is_fake_win = trade_was_shredded and won_amount_1 > 0
-                
-                if is_fake_win:
-                    estimated_loss_dist = channel_height * (1.0 + entry_height + sl)
-                    won_amount_1 = -1 * estimated_loss_dist * actual_qty
-                    main_loses += 1
-                else:
-                    main_wins += 1
-                    
-                net_profit += won_amount_1
-                
-                if transaction_status == -2:
-                    won_amount_2 = (actual_entry_2 - actual_tp) * actual_qty_2
-                    if is_fake_win:
-                        won_amount_2 = -abs(won_amount_2)
-                        double_loses += 1
-                    else:
-                        double_wins += 1
-                        
-                    net_profit += won_amount_2
-                    
-                if is_fake_win: actual_losestreak += 1
-                else: actual_losestreak = 0
-                    
-                trade_was_shredded = False
-                actual_sl = 0.0 
-                actual_tp = 0.0 
-                actual_entry = 0.0 
-                actual_entry_2 = 0.0
-                transaction_status = 0
-                
-            elif high_price >= actual_sl:
-                    won_amount_1 = (actual_entry - actual_sl) * actual_qty
-                    net_profit += won_amount_1
-                    main_loses += 1
-                    
-                    if transaction_status == -2:
-                        won_amount_2 = (actual_entry_2 - actual_sl) * actual_qty_2
-                        net_profit += won_amount_2
-                        double_loses += 1
-                        
-                    actual_losestreak += 1
-                    trade_was_shredded = False
-                    actual_sl = 0.0 
-                    actual_tp = 0.0 
-                    actual_entry = 0.0 
-                    actual_entry_2 = 0.0
-                    transaction_status = 0
-
+        # Aktualizacja metryk kapitału
         if net_profit > max_peak:
             max_peak = net_profit
-        
         current_dd = max_peak - net_profit
         if current_dd > max_drawdown:
             max_drawdown = current_dd
