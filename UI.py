@@ -17,6 +17,7 @@ from data_fetcher import CapitalConnector, CTraderConnector, OAuthWorker
 from backtester_worker import BacktestWorker
 from optimizer import OptimizerWorker
 from queue_worker import QueueWorker
+from queue_results_ui import QueueResultsUI
 
 
 class BacktesterApp:
@@ -38,24 +39,25 @@ class BacktesterApp:
         self.main_right_panel = QFrame()
         self.main_opt_panel = QFrame() 
         self.queue_panel = QueueUI()
+        self.queue_results_panel = QueueResultsUI(self)
 
         self.tabs.addTab(self.main_left_panel, "⚙️ Ustawienia Strategii")
         self.tabs.addTab(self.main_center_panel, "📊 Wyniki Bota")
         self.tabs.addTab(self.main_right_panel, "🔍 Porównywarka TV")
         self.tabs.addTab(self.main_opt_panel, "🤖 Optymalizator AI")
         self.tabs.addTab(self.queue_panel, "⏳ Kolejkowanie")
-
+        self.tabs.addTab(self.queue_results_panel, "Wyniki Kolejkowania")
+        
         self.connector = None
 
-        # --- INICJALIZACJA UI Z HELPERÓW ---
         SettingsUIHelper.setup_left_panel(self.main_left_panel, self)
         self.summary_table, self.window.tableWidget, self.btn_show_dd = BacktesterUIHelper.setup_tables(self.main_center_panel, self.window, self._trigger_equity_chart)
         ComparerUIHelper.setup_ui(self.main_right_panel, self)
         OptimizerUIHelper.setup_ui(self.main_opt_panel, self)
-        
-        # --- PODPIĘCIE GŁÓWNYCH AKCJI ---
+
         self.window.btn_start.clicked.connect(self.run_backtest)
         self.queue_panel.btn_start_queue.clicked.connect(self.start_queue_process)
+        
 
 
     # ==========================================
