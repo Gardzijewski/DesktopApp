@@ -7,6 +7,11 @@ import math
 import requests
 from datetime import datetime, timedelta
 from abc import ABC, abstractmethod
+from PySide6.QtCore import QThread, Signal
+import webbrowser
+import requests
+from urllib.parse import urlparse, parse_qs
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 class BaseInterface(ABC):
     @abstractmethod
@@ -479,3 +484,71 @@ class CTraderConnector(BaseInterface):
         finally:
             writer.close()
             await writer.wait_closed()
+
+class OAuthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        query = parse_qs(urlparse(self.path).query)
+        if 'code' in query:
+            self.server.auth_code = query['code'][0]
+            # Wysyłamy ładny komunikat do przeglądarki szefa
+            self.send_response(200)
+            self.send_header('Content-type', 'text/html')
+            self.end_headers()
+            html = """
+            <html>
+            <body style="background-color:#121215; color:#00e676; display:flex; justify-content:center; align-items:center; height:100vh; font-family:sans-serif;">
+                <div style="text-align:center;">
+                    <h1> Sukces! Autoryzacja zakonczona.</h1>
+                </div>
+            </body>
+            </html>
+            """
+            self.wfile.write(html.encode('utf-8'))
+        else:
+            self.send_response(400)
+            self.end_headers()
+
+class OAuthWorker(QThread):
+    token_received = Signal(str)
+    error_occurred = Signal(str)
+
+    def __init__(self, client_id, client_secret):
+        super().__init__()
+        self.client_id = client_id
+        self.client_secret = client_secret
+
+    def run(self):
+        try:
+            # 1. Startujemy ukryty mini-serwer na porcie 8080
+            server = HTTPServer(('localhost', 8080), OAuthHandler)
+            
+            # 2. Otwieramy szefowi przeglądarkę
+            auth_url = f"https://openapi.ctrader.com/apps/auth?client_id={self.client_id}&redirect_uri=http://localhost:8080/&scope=trading"
+            webbrowser.open(auth_url)
+            
+            # 3. Czekamy na DOKŁADNIE JEDNĄ odpowiedź od przeglądarki
+            server.handle_request()
+            code = getattr(server, 'auth_code', None)
+            server.server_close() # Zamykamy serwer od razu
+            
+            if not code:
+                raise ValueError("Nie otrzymano kodu autoryzacji.")
+                
+            # 4. Wymieniamy kod na Token (w tle)
+            token_url = "https://openapi.ctrader.com/oauth/v2/token"
+            data = {
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+                "redirect_uri": "http://localhost:8080/"
+            }
+            resp = requests.post(token_url, data=data).json()
+            
+            if "accessToken" in resp:
+                self.token_received.emit(resp["accessToken"])
+            else:
+                self.error_occurred.emit(str(resp))
+                
+        except Exception as e:
+            self.error_occurred.emit(str(e))
