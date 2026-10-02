@@ -23,7 +23,7 @@ from queue_results_ui import QueueResultsUI
 class BacktesterApp:
     def __init__(self):
         self.window = QMainWindow()
-        self.window.setWindowTitle("Autorski Backtester - Python Edition 01.10.2026")
+        self.window.setWindowTitle("Autorski Backtester - Python Edition 02.10.2026")
         self.window.resize(1200, 800)
 
         self.tabs = QTabWidget()
@@ -47,7 +47,7 @@ class BacktesterApp:
         self.tabs.addTab(self.main_opt_panel, "🤖 Optymalizator AI")
         self.tabs.addTab(self.queue_panel, "⏳ Kolejkowanie")
         self.tabs.addTab(self.queue_results_panel, "Wyniki Kolejkowania")
-        
+
         self.connector = None
 
         SettingsUIHelper.setup_left_panel(self.main_left_panel, self)
