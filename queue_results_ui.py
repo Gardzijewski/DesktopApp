@@ -187,7 +187,7 @@ class QueueResultsUI(QWidget):
             item_final.setFont(font)
             item_final.setForeground(QColor(0, 255, 0) if final_cap > res.get('full_init_cap', 0) else QColor(255, 0, 0))
             
-            btn_copy = QPushButton("📥 Kopiuj")
+            btn_copy = QPushButton("Kopiuj")
             btn_copy.setObjectName("btnCopy")
             btn_copy.setCursor(Qt.PointingHandCursor)
             btn_copy.clicked.connect(lambda checked=False, p=res['params']: OptimizerUIHelper.apply_optimized_settings(self.app, p))

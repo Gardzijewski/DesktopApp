@@ -120,6 +120,10 @@ class QueueWorker(QThread):
                 # ========================================================
                 valid_results = []
                 for res in raw_results:
+                    res['params']['start_hour'] = combo['hour']
+                    res['params']['start_minute'] = combo['minute']
+                    res['params']['candle_count'] = combo['candles']
+                    
                     test_settings = current_base.copy()
                     test_settings.update(res['params'])
                     test_settings['candle_count'] = str(test_settings['candle_count'])
