@@ -212,7 +212,6 @@ class BacktesterApp:
         try:
             base_settings = get_settings(self.window)
             base_settings['initial_capital'] = float(self.window.input_initial_capital.text()) 
-            base_settings['timeframe'] = self.queue_panel.combo_timeframe.currentText() 
             n_trials = int(self.input_n_trials.text()) 
             min_trades = int(self.input_min_trades.text())
         except ValueError:

@@ -1,6 +1,6 @@
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, 
                                QLabel, QLineEdit, QPushButton, QProgressBar, 
-                               QComboBox, QFrame)
+                               QFrame)
 from PySide6.QtCore import Qt
 
 class QueueUI(QWidget):
@@ -18,16 +18,10 @@ class QueueUI(QWidget):
             lbl.setObjectName("sectionHeader")
             return lbl
 
-        # --- SEKCJA 1: INTERWAŁ I GODZINY BAZOWE ---
-        main_layout.addWidget(create_header("Wybierz interwał i ramy czasowe strategii"))
+        # --- SEKCJA 1: GODZINY BAZOWE ---
+        main_layout.addWidget(create_header("Wybierz ramy czasowe strategii"))
         
         top_form = QFormLayout()
-        
-        self.combo_timeframe = QComboBox()
-        self.combo_timeframe.addItems(["1m", "5m", "10m", "15m", "30m", "1H", "4H"])
-        self.combo_timeframe.setCurrentText("1H")
-        self.combo_timeframe.setFixedWidth(200)
-        top_form.addRow("Interwał (Timeframe):", self.combo_timeframe)
 
         self.input_hour_start = QLineEdit("0")
         self.input_hour_start.setFixedWidth(200)
