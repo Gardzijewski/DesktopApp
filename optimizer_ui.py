@@ -199,9 +199,11 @@ class OptimizerUIHelper:
 
     @staticmethod
     def apply_optimized_settings(app, params):
+        # 1. Dokładne mapowanie pól z settings_ui.py
         mapping = {
             "start_hour": app.window.input_start_hour,
             "start_minute": app.window.input_start_minute,
+            "symbol": app.window.input_symbol,  # <--- TICKER DODANY!
             "channel_duration": app.window.input_channel_duration,
             "min_candle_height": app.window.input_min_candle_height,
             "max_candle_height": app.window.input_max_candle_height,
@@ -219,22 +221,34 @@ class OptimizerUIHelper:
             "multiplier_5": app.window.input_multiplier_5,
         }
 
+        # 2. Wklejanie danych do interfejsu
         for key, value in params.items():
             if key in mapping:
                 mapping[key].setText(str(value))
+                
+            # Specjalna obsługa rozwijanej listy dla liczby świec
             elif key == "candle_count":
                 for i in range(app.window.combo_candle_count.count()):
                     if str(value) in app.window.combo_candle_count.itemText(i):
                         app.window.combo_candle_count.setCurrentIndex(i)
                         break
+                        
+            # Specjalna obsługa rozwijanej listy dla interwału (Timeframe)
+            elif key == "timeframe":
+                for i in range(app.window.combo_timeframe.count()):
+                    if str(value) == app.window.combo_timeframe.itemText(i):
+                        app.window.combo_timeframe.setCurrentIndex(i)
+                        break
 
+        # 3. Kopiowanie do schowka systemowego
         formatted_params = "\n".join([f"{k}: {v}" for k, v in params.items()])
+        from PySide6.QtWidgets import QApplication, QMessageBox
         clipboard = QApplication.clipboard()
         clipboard.setText(formatted_params)
         
         QMessageBox.information(
             app.window, 
             "Zastosowano!", 
-            "Parametry zostały wczytane do Głównej Zakładki!\nMożesz teraz od razu kliknąć 'START BACKTESTU'."
+            "Parametry zostały wczytane do Głównej Zakładki\nMożesz teraz od razu kliknąć 'START BACKTESTU'."
         )
         app.tabs.setCurrentIndex(0)

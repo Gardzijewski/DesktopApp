@@ -90,7 +90,10 @@ class QueueWorker(QThread):
                 except: pass
 
             for idx, combo in enumerate(combinations):
-                combo_name = f"{combo['hour']:02d}:{combo['minute']:02d} | {combo['candles']} świec"
+                symbol = self.base_settings.get('symbol', 'Brak Symbolu')
+                timeframe = self.base_settings.get('timeframe', 'Brak timeframeu')
+                
+                combo_name = f"{symbol} | {timeframe} | {combo['hour']:02d}:{combo['minute']:02d} | {combo['candles']} świec"
                 
                 self.progress_queue_update.emit(idx, total_combos, f"Przetwarzam {idx+1}/{total_combos}: {combo_name}")
 
@@ -120,14 +123,26 @@ class QueueWorker(QThread):
                 # ========================================================
                 valid_results = []
                 for res in raw_results:
-                    res['params']['start_hour'] = combo['hour']
-                    res['params']['start_minute'] = combo['minute']
-                    res['params']['candle_count'] = combo['candles']
+                    # Bierzemy podstawowe ustawienia
+                    kompletne_parametry = current_base.copy()
+                    kompletne_parametry.update(res['params'])
+                    
+                    # Wymuszamy format tekstowy dla godzin i świec
+                    kompletne_parametry['start_hour'] = str(combo['hour'])
+                    kompletne_parametry['start_minute'] = str(combo['minute'])
+                    kompletne_parametry['candle_count'] = str(combo['candles'])
+                    
+                    # === GWARANCJA ZAPISU TICKERA I INTERWAŁU ===
+                    kompletne_parametry['symbol'] = str(current_base.get('symbol', ''))
+                    kompletne_parametry['timeframe'] = str(current_base.get('timeframe', ''))
+                    
+                    # Nadpisujemy wynik pełnym pakietem danych
+                    res['params'] = kompletne_parametry
                     
                     test_settings = current_base.copy()
                     test_settings.update(res['params'])
                     test_settings['candle_count'] = str(test_settings['candle_count'])
-                    
+
                     tester = Backtester(self.df_candles, test_settings)
                     tester.backtest()
                     
