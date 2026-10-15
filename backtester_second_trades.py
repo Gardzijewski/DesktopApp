@@ -252,21 +252,28 @@ class BacktesterSecond:
                             if self.theoretical_status == 0:
                                 if tick >= buyEntry and getattr(self, 'allowed_direction', 0) in [0, 1]:
                                     self.theoretical_status = 1
+                                    if current_bar_is_shredder:
+                                        self.trade_was_shredded = True
+                                        
                                 elif tick <= sellEntry and getattr(self, 'allowed_direction', 0) in [0, -1]:
                                     self.theoretical_status = -1
+                                    if current_bar_is_shredder:
+                                        self.trade_was_shredded = True
 
-                            # --- FAZA 2: Wejście (Jeśli aktywowany, czekaj na dotknięcie 'drugiej' linii) ---
+                            # --- FAZA 2: Wejście lub Wirtualne Wyjście ---
                             if self.theoretical_status == 1:
                                 if tick <= secondBuyEntry:
                                     self.transaction_status = 1
+                                    self.theoretical_status = 0
                                     self.entry_channel_date = current_channel_date
                                     
                                     # Logika luki (Gap)
                                     exec_entry = open_price if (tick == open_price and open_price < secondBuyEntry) else secondBuyEntry
-                                    
                                     self.actual_entry = exec_entry
+                                    
+                                    # PRAWIDŁOWE TP/SL DLA 2-GIEJ POZYCJI (SL liczony od jej własnego wejścia)
                                     self.actual_tp = mainBuyTP
-                                    self.actual_sl = mainBuySL
+                                    self.actual_sl = secondBuyEntry - (channel_height * self.sl)
                                     
                                     self.already_opened_this_channel = True
                                     dist_to_tp = self.actual_tp - exec_entry
@@ -281,16 +288,36 @@ class BacktesterSecond:
                                         
                                     self._log_trade(t_id=self.main_trade_id,t_type="Otwarcie pozycji długiej",signal="Kupno (Tylko 2-ga)", date_obj=actual_id, price=exec_entry, qty=self.actual_qty,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
 
+                                # WIRTUALNE WYJŚCIE: Kasowanie zlecenia, jeśli cena uderzy w TP/SL dla pierwszej pozycji
+                                elif tick >= mainBuyTP:
+                                    is_fake_win = self.trade_was_shredded or current_bar_is_shredder
+                                    if is_fake_win:
+                                        self.actual_losestreak += 1
+                                    else:
+                                        self.lose_dictionary[self.actual_losestreak] = self.lose_dictionary.get(self.actual_losestreak, 0) + 1
+                                        self.actual_losestreak = 0
+                                    self.theoretical_status = 0
+                                    self.already_opened_this_channel = True
+                                    self.trade_was_shredded = False
+                                    
+                                elif tick <= mainBuySL:
+                                    self.actual_losestreak += 1
+                                    self.theoretical_status = 0
+                                    self.already_opened_this_channel = True
+                                    self.trade_was_shredded = False
+
                             elif self.theoretical_status == -1:
                                 if tick >= secondSellEntry:
                                     self.transaction_status = -1
+                                    self.theoretical_status = 0
                                     self.entry_channel_date = current_channel_date
                                     
                                     exec_entry = open_price if (tick == open_price and open_price > secondSellEntry) else secondSellEntry
-                                    
                                     self.actual_entry = exec_entry
+                                    
+                                    # PRAWIDŁOWE TP/SL DLA 2-GIEJ POZYCJI SHORT (SL liczony od wejścia)
                                     self.actual_tp = mainSellTP
-                                    self.actual_sl = mainSellSL
+                                    self.actual_sl = secondSellEntry + (channel_height * self.sl)
                                     
                                     self.already_opened_this_channel = True
                                     dist_to_tp = exec_entry - self.actual_tp
@@ -304,97 +331,40 @@ class BacktesterSecond:
                                         self.trade_was_shredded = True
                                         
                                     self._log_trade(t_id=self.main_trade_id, t_type="Otwarcie pozycji krótkiej", signal="Sprzedaż (Tylko 2-ga)",date_obj=actual_id, price=exec_entry,qty=self.actual_qty,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
-                                
-                # Zamykanie pozycji (Logika identyczna ze standardową, bo operujemy fizycznie na 1 transakcji)
-                if self.transaction_status != 0:
-                    if self.transaction_status == 1:
 
-                        if tick >= self.actual_tp:
-                            exec_price = open_price if (tick == open_price and open_price > self.actual_tp) else self.actual_tp
-                            won_amount_1 = (exec_price - self.actual_entry) * self.actual_qty
-                            is_fake_win = self.trade_was_shredded and won_amount_1 > 0
-                            
-                            if is_fake_win:
-                                # Utrzymana logika straty ze Shreddera - wyceniana do bazy kanału
-                                estimated_loss_dist = channel_height * (1.0 + self.entry_height + self.sl)
-                                won_amount_1 = -1 * estimated_loss_dist * self.actual_qty
-                                self.main_loses += 1
-                            else:
-                                self.main_wins += 1
-                                
-                            self.net_profit += won_amount_1
-                            self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji długiej", signal="Zamknij Kupno", date_obj=actual_id, price=exec_price, qty=self.actual_qty, profit=won_amount_1,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
-                                
-                            if is_fake_win:
-                                self.actual_losestreak += 1
-                            else:
-                                self.lose_dictionary[self.actual_losestreak] = self.lose_dictionary.get(self.actual_losestreak, 0) + 1
-                                self.actual_losestreak = 0
-                                
-                            self.trade_was_shredded = False
-                            self.actual_sl = None; self.actual_tp = None; self.actual_entry = None
-                            self.transaction_status = 0
-                            self.entry_channel_date = None
-                            break 
-
-                        elif tick <= self.actual_sl:
-                            exec_price = open_price if (tick == open_price and open_price < self.actual_sl) else self.actual_sl
-                            won_amount_1 = (exec_price - self.actual_entry) * self.actual_qty
-                            self.net_profit += won_amount_1
-                            self.main_loses += 1
-                            self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji długiej", signal="Zamknij Kupno", date_obj=actual_id, price=exec_price, qty=self.actual_qty, profit=won_amount_1,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
-                                
-                            self.actual_losestreak += 1
-                            self.trade_was_shredded = False
-                            self.actual_sl = None; self.actual_tp = None; self.actual_entry = None
-                            self.transaction_status = 0
-                            self.entry_channel_date = None
-                            break 
-
-                    elif self.transaction_status == -1:
-
-                        if tick <= self.actual_tp:
-                            exec_price = open_price if (tick == open_price and open_price < self.actual_tp) else self.actual_tp
-                            won_amount_1 = (self.actual_entry - exec_price) * self.actual_qty
-                            is_fake_win = self.trade_was_shredded and won_amount_1 > 0
-                            
-                            if is_fake_win:
-                                estimated_loss_dist = channel_height * (1.0 + self.entry_height + self.sl)
-                                won_amount_1 = -1 * estimated_loss_dist * self.actual_qty
-                                self.main_loses += 1
-                            else:
-                                self.main_wins += 1
-                                
-                            self.net_profit += won_amount_1
-                            self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji krótkiej", signal="Zamknij Sprzedaż", date_obj=actual_id, price=exec_price, qty=self.actual_qty, profit=won_amount_1,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
-                                
-                            if is_fake_win:
-                                self.actual_losestreak += 1
-                            else:
-                                self.lose_dictionary[self.actual_losestreak] = self.lose_dictionary.get(self.actual_losestreak, 0) + 1
-                                self.actual_losestreak = 0
-                                
-                            self.trade_was_shredded = False
-                            self.actual_sl = None; self.actual_tp = None; self.actual_entry = None
-                            self.transaction_status = 0
-                            self.entry_channel_date = None
-                            break
-
-                        elif tick >= self.actual_sl:
-                            exec_price = open_price if (tick == open_price and open_price > self.actual_sl) else self.actual_sl
-                            won_amount_1 = (self.actual_entry - exec_price) * self.actual_qty
-                            self.net_profit += won_amount_1
-                            self.main_loses += 1
-                            self._log_trade(t_id=self.main_trade_id, t_type="Zamknięcie pozycji krótkiej", signal="Zamknij Sprzedaż", date_obj=actual_id, price=exec_price, qty=self.actual_qty, profit=won_amount_1,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
-                                
-                            self.actual_losestreak += 1
-                            self.trade_was_shredded = False
-                            self.actual_sl = None; self.actual_tp = None; self.actual_entry = None
-                            self.transaction_status = 0
-                            self.entry_channel_date = None
-                            break
+                                # WIRTUALNE WYJŚCIE DLA SHORTA: Kasowanie zlecenia
+                                elif tick <= mainSellTP:
+                                    is_fake_win = self.trade_was_shredded or current_bar_is_shredder
+                                    if is_fake_win:
+                                        self.actual_losestreak += 1
+                                    else:
+                                        self.lose_dictionary[self.actual_losestreak] = self.lose_dictionary.get(self.actual_losestreak, 0) + 1
+                                        self.actual_losestreak = 0
+                                    self.theoretical_status = 0
+                                    self.already_opened_this_channel = True
+                                    self.trade_was_shredded = False
+                                    
+                                elif tick >= mainSellSL:
+                                    self.actual_losestreak += 1
+                                    self.theoretical_status = 0
+                                    self.already_opened_this_channel = True
+                                    self.trade_was_shredded = False
 
             # ZAMKNIĘCIE SESJI (EOD)
+            if self.theoretical_status != 0:
+                is_friday = actual_id.weekday() == 4
+                time_to_close_eod = False
+                if is_friday and self.close_friday:
+                    if actual_id.hour == self.friday_close_hour:
+                        time_to_close_eod = True
+                elif self.close_eod:
+                    if actual_id.hour == self.close_hour:
+                        time_to_close_eod = True
+                if time_to_close_eod:
+                    self.theoretical_status = 0
+                    self.already_opened_this_channel = True
+                    self.trade_was_shredded = False
+
             if self.transaction_status != 0:
                 is_friday = actual_id.weekday() == 4
                 time_to_close_eod = False
