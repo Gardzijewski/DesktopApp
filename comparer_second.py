@@ -142,33 +142,16 @@ class ComparerSecond:
         })
         
         # ============================================================
-        # MAGIA OBCINANIA PIERWSZYCH TRANSAKCJI Z DANEGO DNIA (KANAŁU)
+        # MAGIA OBCINANIA (PO NUMERZE TRANSAKCJI Z TV)
         # ============================================================
-        df = df.sort_values(by="Data i godzina", ascending=True).reset_index(drop=True)
-        df['Day'] = df['Data i godzina'].str.split(' ').str[0]
+        second_trade_ids = df[df['Sygnał'].astype(str).str.lower().str.contains('drugie|druga', na=False)]['Numer transakcji'].unique()
         
-        filtered_indices = []
-        for day, group in df.groupby('Day'):
-            first_open_idx = None
-            first_close_idx = None
+        # Opcjonalne zabezpieczenie, by poinformować o złym pliku
+        if len(second_trade_ids) == 0:
+            raise ValueError("Załączony plik CSV z TradingView nie zawiera 'Drugich Pozycji' (upewnij się, że używasz właściwego pliku).")
             
-            for idx, row in group.iterrows():
-                sig = str(row['Sygnał']).lower()
-                is_close = "zamknij" in sig or "zamknięcie" in sig
-                
-                # Pierwsze w dniu 'Otwarcie'
-                if not is_close and first_open_idx is None:
-                    first_open_idx = idx
-                # Pierwsze w dniu 'Zamknięcie'
-                elif is_close and first_close_idx is None:
-                    first_close_idx = idx
-                    
-            for idx in group.index:
-                # Odrzucamy pierwsze otwarcie i pierwsze zamknięcie z danego dnia
-                if idx != first_open_idx and idx != first_close_idx:
-                    filtered_indices.append(idx)
-                    
-        df = df.loc[filtered_indices].drop(columns=['Day'])
+        # Tniemy tabelę - zostają tylko przypisane numery 2. pozycji
+        df = df[df['Numer transakcji'].isin(second_trade_ids)].copy()
         # ============================================================
         
         # Przywracamy sortowanie malejące - tak jak lubi interfejs
