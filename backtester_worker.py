@@ -1,12 +1,12 @@
 import time
 import traceback
 from PySide6.QtCore import QThread, Signal
+from backtester_second_trades import BacktesterSecond
 # Upewnij się, że Twój silnik znajduje się w pliku 'backtester.py'
 from backtester import Backtester 
 
 class BacktestWorker(QThread):
-    # Sygnały do komunikacji z głównym UI (żeby aktualizować tabele z innego wątku)
-    finished = Signal(object, float) # Zwraca (obiekt_silnika_backtestera, czas_wykonania)
+    finished = Signal(object, float)
     error = Signal(str)
 
     def __init__(self, connector, symbol, timeframe, days_back, settings):
@@ -21,23 +21,20 @@ class BacktestWorker(QThread):
         try:
             start_time = time.perf_counter()
             
-            # 1. Pobieranie danych giełdowych z API
             df_candles = self.connector.fetch_candles(
-                symbol=self.symbol, 
-                timeframe=self.timeframe, 
-                days_back=self.days_back
+                symbol=self.symbol, timeframe=self.timeframe, days_back=self.days_back
             )
-            
-            if df_candles.empty:
-                raise ValueError("Brak danych (pusty DataFrame).")
+            if df_candles.empty: raise ValueError("Brak danych (pusty DataFrame).")
 
-            # 2. Odpalenie głównego silnika z Pythonową logiką
-            silnik = Backtester(df_candles, self.settings)
+            # --- DYNAMICZNY WYBÓR SILNIKA ---
+            if self.settings.get('strategy_type') == "Tylko Drugie Pozycje":
+                silnik = BacktesterSecond(df_candles, self.settings)
+            else:
+                silnik = Backtester(df_candles, self.settings)
+                
             silnik.backtest()
 
             execution_time = time.perf_counter() - start_time
-            
-            # 3. Zwracamy gotowy silnik (z historią transakcji) do głównego wątku
             self.finished.emit(silnik, execution_time)
 
         except Exception as e:

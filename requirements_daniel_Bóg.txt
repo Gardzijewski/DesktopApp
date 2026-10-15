@@ -7,3 +7,4 @@ optuna
 matplotlib
 ctrader-open-api
 openpyxl
+asn1

@@ -6,6 +6,7 @@ def get_settings(window):
             "symbol": window.input_symbol.text().strip().upper(),
             "days_back": int(window.input_days_back.text()),
 
+            "strategy_type": window.combo_strategy_type.currentText(),
             
             "use_body": window.chk_use_body.isChecked(),
             "allow_jump": window.chk_allow_jump.isChecked(),
@@ -28,7 +29,6 @@ def get_settings(window):
             "spread": float(window.input_spread.text().replace(",", ".")),
             "first_trade_percent": float(window.input_first_trade_percent.text().replace(",", ".")),
             "second_trade_percent": float(window.input_second_trade_percent.text().replace(",", ".")),
-            "second_trade_stake": float(window.input_second_trade_stake.text().replace(",", ".")),
             "take_profit": float(window.input_take_profit.text().replace(",", ".")),
             "stop_loss": float(window.input_stop_loss.text().replace(",", ".")),
             

@@ -111,6 +111,10 @@ class SettingsUIHelper:
         # --- USTAWIENIA STRATEGII ---
         form_layout.addRow(create_header("USTAWIENIA STRATEGII"))
 
+        app_instance.window.combo_strategy_type = QComboBox()
+        app_instance.window.combo_strategy_type.addItems(["Tylko Główne Pozycje", "Tylko Drugie Pozycje"])
+        form_layout.addRow("Wariant logiki:", app_instance.window.combo_strategy_type)
+
         app_instance.window.combo_timeframe = QComboBox()
         app_instance.window.combo_timeframe.addItems(["5m", "10m", "15m", "30m", "1H", "4H"])
         app_instance.window.combo_timeframe.setCurrentText("1H")
@@ -145,13 +149,37 @@ class SettingsUIHelper:
         form_layout.addRow("Stawka główna (USD):", app_instance.window.input_entry_amount)
         app_instance.window.input_spread = QLineEdit("1.2")
         form_layout.addRow("Średni Spread (punkty):", app_instance.window.input_spread)
+
         app_instance.window.input_first_trade_percent = QLineEdit("5")
-        form_layout.addRow("Dystans pierwszej transakcji (%):", app_instance.window.input_first_trade_percent)
-        app_instance.window.input_second_trade_percent = QLineEdit("0")
-        form_layout.addRow("Dystans drugiej transakcji (%):", app_instance.window.input_second_trade_percent)
-        app_instance.window.input_second_trade_stake = QLineEdit("0")
-        form_layout.addRow("Stawka 2-giej transakcji (% 1-szej):", app_instance.window.input_second_trade_stake)
+        form_layout.addRow("Dystans aktywacji / 1-szej poz. (%):", app_instance.window.input_first_trade_percent)
+        app_instance.window.input_second_trade_percent = QLineEdit("40")
+        form_layout.addRow("Dystans wejścia 2-giej poz. (%):", app_instance.window.input_second_trade_percent)
         app_instance.window.input_take_profit = QLineEdit("120")
+
+        # --- DYNAMICZNE UKRYWANIE PÓL LOGIKI ---
+        def toggle_strategy_fields(strategy_name):
+            is_second = (strategy_name == "Tylko Drugie Pozycje")
+            
+            app_instance.window.input_second_trade_percent.setVisible(is_second)
+            
+            lbl_second = form_layout.labelForField(app_instance.window.input_second_trade_percent)
+            if lbl_second:
+                lbl_second.setVisible(is_second)
+                
+            lbl_first = form_layout.labelForField(app_instance.window.input_first_trade_percent)
+            if lbl_first:
+                if is_second:
+                    lbl_first.setText("Dystans aktywacji  (%):")
+                else:
+                    lbl_first.setText("Dystans wejścia 1-szej poz. (%):")
+
+        app_instance.window.combo_strategy_type.currentTextChanged.connect(toggle_strategy_fields)
+        
+        toggle_strategy_fields(app_instance.window.combo_strategy_type.currentText())
+        # ---------------------------------------
+
+
+
         form_layout.addRow("Take Profit (%):", app_instance.window.input_take_profit)
         app_instance.window.input_stop_loss = QLineEdit("20")
         form_layout.addRow("Stop Loss (%):", app_instance.window.input_stop_loss)

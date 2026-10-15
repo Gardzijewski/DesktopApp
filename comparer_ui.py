@@ -102,7 +102,16 @@ class ComparerUIHelper:
             return
             
         try:
-            comparer = Comparer()
+            # --- DYNAMICZNY WYBÓR PORÓWNYWARKI ---
+            strategy_type = app.window.combo_strategy_type.currentText()
+            
+            if strategy_type == "Tylko Drugie Pozycje":
+                from comparer_second import ComparerSecond
+                comparer = ComparerSecond()
+            else:
+                from comparer import Comparer
+                comparer = Comparer()
+            
             zgodnosc_pct, odd_trades = comparer.Compare(app.silnik.trade_history, app.tv_file_path)
             
             app.last_odd_trades = odd_trades
