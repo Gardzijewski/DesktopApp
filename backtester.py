@@ -40,6 +40,9 @@ class Backtester:
         self.tp = float(settings['take_profit']) / 100
         self.sl = float(settings['stop_loss']) / 100
 
+        self.second_trade_procent = float(settings.get('second_trade_percent', 0.0)) / 100.0
+        self.second_trade_stake = float(settings.get('second_trade_stake', 0.0))
+
         self.allow_jump = bool(settings['allow_jump'])
         self.close_eod = bool(settings['close_eod'])
         self.close_hour = int(settings['close_hour'])
@@ -155,15 +158,16 @@ class Backtester:
 
             if is_new_channel_start:
                 self.already_opened_this_channel = False
+                self.second_opened_this_channel = False
                 self.allowed_direction = 0
 
             if self.transaction_status != 0 and is_new_channel_start:
                 if getattr(self, 'entry_channel_date', None) is not None and self.entry_channel_date != current_channel_date:
                     
-                    if self.transaction_status == 1:
-                        self.allowed_direction = 1   
-                    elif self.transaction_status == -1:
-                        self.allowed_direction = -1  
+                    if self.transaction_status in [1, 2]:
+                        self.allowed_direction = 1
+                    elif self.transaction_status in [-1, -2]:
+                        self.allowed_direction = -1
 
                     won_amount = 0.0
                     close_reason = "Zamknięcie pozycji - nowy kanał"
@@ -188,13 +192,19 @@ class Backtester:
                     self.actual_sl = None; self.actual_tp = None; self.actual_entry = None
                     self.entry_channel_date = None
 
-            dist_to_high = abs(high_price - open_price)
-            dist_to_low = abs(open_price - low_price)
-            
-            if dist_to_high <= dist_to_low:
-                price_path = [open_price, high_price, low_price, close_price]
+            # ==================================
+            # 3. KONSTRUKCJA ŚCIEŻKI CENY (BAR MAGNIFIER + FALLBACK NA WYŻSZY INTERWAŁ)
+            # ==================================
+            intrabar_path = getattr(row, 'Intrabar_Path', None)
+            if isinstance(intrabar_path, list) and len(intrabar_path) > 0:
+                price_path = intrabar_path
             else:
-                price_path = [open_price, low_price, high_price, close_price]
+                dist_to_high = abs(high_price - open_price)
+                dist_to_low = abs(open_price - low_price)
+                if dist_to_high <= dist_to_low:
+                    price_path = [open_price, high_price, low_price, close_price]
+                else:
+                    price_path = [open_price, low_price, high_price, close_price]
 
             channel_height = 0
             buyEntry = sellEntry = mainBuyTP = mainBuySL = mainSellTP = mainSellSL = 0
@@ -214,7 +224,9 @@ class Backtester:
                     if high_price >= buyEntry and low_price <= sellEntry:
                         current_bar_is_shredder = True
 
-            for tick in price_path:
+            # 5. POJEDYNCZA PĘTLA PO TICKACH W ŚWIECY
+            for tick_idx, tick in enumerate(price_path):
+                is_bar_open_tick = (tick_idx == 0)
                 
                 if self.transaction_status == 0:
                     if channel_height > 0 and self.min_candle_height <= channel_height <= self.max_candle_height and in_time_range:
@@ -241,7 +253,8 @@ class Backtester:
                                 just_opened_long = True
                                 self.actual_multiplier = multiplier
                                 
-                                exec_entry = open_price if (tick == open_price and open_price > buyEntry) else buyEntry
+                                # LOGIKA LUKI (GAP) NA WEJŚCIU (tylko na pierwszym ticku otwierającym świecę)
+                                exec_entry = open_price if (is_bar_open_tick and open_price > buyEntry) else buyEntry
                                 
                                 self.actual_entry = exec_entry
                                 self.actual_tp = mainBuyTP
@@ -260,13 +273,15 @@ class Backtester:
                                     
                                 self._log_trade(t_id=self.main_trade_id,t_type="Otwarcie pozycji długiej",signal="Główne Kupno", date_obj=actual_id, price=exec_entry, qty=self.actual_qty,open_price=open_price,close_price=close_price,high_price=high_price,low_price=low_price)
                                 
+                            # --- WEJŚCIE SHORT ---
                             elif tick <= sellEntry and getattr(self, 'allowed_direction', 0) in [0, -1]:
                                 self.transaction_status = -1
                                 self.entry_channel_date = current_channel_date
                                 just_opened_short = True
                                 self.actual_multiplier = multiplier
                                 
-                                exec_entry = open_price if (tick == open_price and open_price < sellEntry) else sellEntry
+                                # LOGIKA LUKI (GAP) NA WEJŚCIU (tylko na pierwszym ticku otwierającym świecę)
+                                exec_entry = open_price if (is_bar_open_tick and open_price < sellEntry) else sellEntry
                                 
                                 self.actual_entry = exec_entry
                                 self.actual_tp = mainSellTP
@@ -289,7 +304,7 @@ class Backtester:
                     if self.transaction_status == 1:
 
                         if tick >= self.actual_tp:
-                            exec_price = open_price if (tick == open_price and open_price > self.actual_tp) else self.actual_tp
+                            exec_price = open_price if (is_bar_open_tick and open_price > self.actual_tp) else self.actual_tp
                             
                             won_amount_1 = (exec_price - self.actual_entry) * self.actual_qty
                             is_fake_win = self.trade_was_shredded and won_amount_1 > 0
@@ -317,7 +332,7 @@ class Backtester:
                             break 
 
                         elif tick <= self.actual_sl:
-                            exec_price = open_price if (tick == open_price and open_price < self.actual_sl) else self.actual_sl
+                            exec_price = open_price if (is_bar_open_tick and open_price < self.actual_sl) else self.actual_sl
                             
                             won_amount_1 = (exec_price - self.actual_entry) * self.actual_qty
                             self.net_profit += won_amount_1
@@ -334,7 +349,7 @@ class Backtester:
                     elif self.transaction_status == -1:
 
                         if tick <= self.actual_tp:
-                            exec_price = open_price if (tick == open_price and open_price < self.actual_tp) else self.actual_tp
+                            exec_price = open_price if (is_bar_open_tick and open_price < self.actual_tp) else self.actual_tp
                             
                             won_amount_1 = (self.actual_entry - exec_price) * self.actual_qty
                             is_fake_win = self.trade_was_shredded and won_amount_1 > 0
@@ -362,7 +377,7 @@ class Backtester:
                             break
 
                         elif tick >= self.actual_sl:
-                            exec_price = open_price if (tick == open_price and open_price > self.actual_sl) else self.actual_sl
+                            exec_price = open_price if (is_bar_open_tick and open_price > self.actual_sl) else self.actual_sl
                             
                             won_amount_1 = (self.actual_entry - exec_price) * self.actual_qty
                             self.net_profit += won_amount_1

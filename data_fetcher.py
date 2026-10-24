@@ -9,22 +9,80 @@ from datetime import datetime, timedelta
 from abc import ABC, abstractmethod
 from PySide6.QtCore import QThread, Signal
 import webbrowser
-import requests
 from urllib.parse import urlparse, parse_qs
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+
+# Mapowanie Bar Magnifier zgodnie z dokumentacją TradingView
+MAGNIFIER_MAP = {
+    "5m": "1m",    # TV używa 30S, w API brokera najniższy interwał świecowy to 1m
+    "10m": "1m",   # TV: 10 -> 1
+    "15m": "2m",   # TV: 15 -> 2
+    "30m": "5m",   # TV: 30 -> 5
+    "1H": "10m",   # TV: 60 -> 10
+    "4H": "30m",   # TV: 240 -> 30
+    "1D": "1H"     # TV: 1D -> 60
+}
+
+TF_MINUTES = {
+    "1m": 1, "2m": 2, "5m": 5, "10m": 10, "15m": 15,
+    "30m": 30, "1H": 60, "4H": 240, "1D": 1440
+}
+
+
+def attach_intrabar_paths(df_main: pd.DataFrame, df_sub: pd.DataFrame, main_tf: str) -> pd.DataFrame:
+    """
+    Dokleja do każdej świecy głównej (np. 1H) dokładną ścieżkę ceny z niższego interwału (np. 10m).
+    Jeśli dla starszych dat brakuje danych niższego interwału, zostawia None (automatyczny fallback na wyższy interwał).
+    """
+    df_main = df_main.copy()
+    if df_main.empty or df_sub is None or df_sub.empty:
+        df_main["Intrabar_Path"] = None
+        return df_main
+
+    main_minutes = TF_MINUTES.get(main_tf, 60)
+    freq_str = f"{main_minutes}min" if main_minutes < 1440 else "1D"
+
+    df_sub_clean = df_sub.sort_index()
+    parent_dates = df_sub_clean.index.floor(freq_str)
+
+    # Szybka wektoryzacja ścieżek OHLC dla każdej mikro-świecy
+    opens = df_sub_clean["Open"].to_numpy()
+    highs = df_sub_clean["High"].to_numpy()
+    lows = df_sub_clean["Low"].to_numpy()
+    closes = df_sub_clean["Close"].to_numpy()
+
+    dist_high = abs(highs - opens)
+    dist_low = abs(opens - lows)
+    high_first = dist_high <= dist_low
+
+    sub_paths = {}
+    for i, p_date in enumerate(parent_dates):
+        o, h, l, c = float(opens[i]), float(highs[i]), float(lows[i]), float(closes[i])
+        pts = [o, h, l, c] if high_first[i] else [o, l, h, c]
+        if p_date not in sub_paths:
+            sub_paths[p_date] = pts
+        else:
+            sub_paths[p_date].extend(pts)
+
+    df_main["Intrabar_Path"] = [sub_paths.get(idx, None) for idx in df_main.index]
+    matched_count = df_main["Intrabar_Path"].notna().sum()
+    print(f"🔍 [Bar Magnifier] Zmapowano precyzyjne mikro-świece dla {matched_count}/{len(df_main)} świec głównych ({main_tf}).")
+    return df_main
+
+
 class BaseInterface(ABC):
     @abstractmethod
-    def fetch_candles(self,symbol:str,timeframe:str,days_back:int) -> pd.DataFrame:
+    def fetch_candles(self, symbol: str, timeframe: str, days_back: int) -> pd.DataFrame:
         raise NotImplementedError("Wymagane")
-    
+
+
 class CapitalConnector(BaseInterface):
     def __init__(self, api_key=None, password=None, email=None):
         self.api_key = api_key
         self.email = email
         self.password = password
         self.base_url = "https://api-capital.backend-capital.com"
-        
 
     def get_data_dir(self):
         """Tworzy ukryty folder dla danych świecowych CSV."""
@@ -37,15 +95,17 @@ class CapitalConnector(BaseInterface):
         os.makedirs(data_dir, exist_ok=True)
         return data_dir
 
-    def fetch_candles(self,symbol:str,timeframe:str,days_back:int) -> pd.DataFrame:
+    def _fetch_single_tf(self, symbol: str, timeframe: str, days_back: int) -> pd.DataFrame:
         intervals = {
-            "5m": {"api":"MINUTE_5", "per_hour": 12},
-            "10m": {"api":"MINUTE_10", "per_hour": 6},
-            "15m": {"api":"MINUTE_15", "per_hour": 4},
-            "30m": {"api":"MINUTE_30", "per_hour": 2},
-            "1H": {"api":"HOUR", "per_hour": 1},
-            "4H": {"api":"HOUR_4", "per_hour": 0.25},
-            "1D": {"api":"DAY", "per_hour": 1/24.0}
+            "1m": {"api": "MINUTE", "per_hour": 60},
+            "2m": {"api": "MINUTE", "per_hour": 60},  # Capital nie ma 2m, używamy 1m
+            "5m": {"api": "MINUTE_5", "per_hour": 12},
+            "10m": {"api": "MINUTE_10", "per_hour": 6},
+            "15m": {"api": "MINUTE_15", "per_hour": 4},
+            "30m": {"api": "MINUTE_30", "per_hour": 2},
+            "1H": {"api": "HOUR", "per_hour": 1},
+            "4H": {"api": "HOUR_4", "per_hour": 0.25},
+            "1D": {"api": "DAY", "per_hour": 1/24.0}
         }
         
         interval_info = intervals.get(timeframe, intervals["1H"])
@@ -54,7 +114,6 @@ class CapitalConnector(BaseInterface):
 
         total_required = math.ceil(days_back * 24 * candles_per_hour)
         
-        # --- PANCERNA ZMIANA ŚCIEŻKI DO PLIKU CSV ---
         data_dir = self.get_data_dir()
         file_name = os.path.join(data_dir, f"dane_{symbol}_{timeframe}.csv")
 
@@ -68,33 +127,21 @@ class CapitalConnector(BaseInterface):
             if not df_local.empty:
                 last_date = df_local.index[-1]
                 now = pd.Timestamp.now(tz=last_date.tzinfo)
-                
-                # Różnica czasu w minutach
                 minutes_diff = (now - last_date).total_seconds() / 60.0
-                
-                # Wyciągamy czas trwania interwału z Twojego stringa (np. "15m" -> 15)
-                tf_minutes = {"5m": 5, "10m": 10,"15m": 15, "30m": 30, "1H": 60, "4H": 240, "1D": 1440}.get(timeframe, 60)
+                tf_minutes = TF_MINUTES.get(timeframe, 60)
 
-                # ==========================================
-                # TARCZA: Jeśli od ostatniej świeczki minęło mniej minut 
-                # niż trwa interwał, kategorycznie zabraniamy pobierania.
-                # ==========================================
                 if minutes_diff < tf_minutes:
-                    print(f"✅ Dane w buforze są świeże (ostatnia świeca: {last_date.strftime('%H:%M')}). Nie pytam API.")
+                    print(f"✅ Dane w buforze ({timeframe}) są świeże. Nie pytam API.")
                     return df_local.tail(total_required)
                 
-                # Jeśli plik jest przestarzały (np. odpalasz bota następnego dnia)
-                if len(df_local) < (total_required * 0.9): # Zostawiamy 10% marginesu na weekendy/braki danych
-                    print(f"⚠️ Brakuje głębokości historii ({len(df_local)}). Pobieram pełną paczkę z API.")
+                if len(df_local) < (total_required * 0.9):
+                    print(f"⚠️ Brakuje głębokości historii ({timeframe}). Pobieram pełną paczkę z API.")
                     candles_to_fetch = total_required
                 else:
-                    # Dociągamy tylko brakujące świeczki
                     hours_diff = minutes_diff / 60.0
                     missing_candles = int(hours_diff * candles_per_hour) + 2
-                    print(f"⚠️ Bufor zdezaktualizowany. Dociągam ostatnie ~{missing_candles} świeczek.")
+                    print(f"⚠️ Bufor ({timeframe}) zdezaktualizowany. Dociągam ~{missing_candles} świeczek.")
                     candles_to_fetch = missing_candles
-        else:
-            print(f"brakuje siwec")
 
         login_url = self.base_url + "/api/v1/session"
         login_headers = {"X-CAP-API-KEY": self.api_key}
@@ -111,7 +158,7 @@ class CapitalConnector(BaseInterface):
         
         prices_url = f"{self.base_url}/api/v1/prices/{symbol}"
         prices_headers = {
-            "CST" : cst,
+            "CST": cst,
             "X-SECURITY-TOKEN": x_sec
         }
 
@@ -131,24 +178,21 @@ class CapitalConnector(BaseInterface):
             response = requests.get(prices_url, headers=prices_headers, params=params)
                     
             if response.status_code != 200:
-                print("❌ Błąd pobierania cen:", response.text)
+                print(f"⚠️ Koniec dostępnej historii API dla {timeframe}:", response.text)
                 break
             
             package = response.json().get("prices", [])
             if not package:
                 break
             
-            
             all_candles = package + all_candles
-            
             point_in_time = package[0].get("snapshotTime")
             
             if len(package) < rn:
                 break
             
-            
         if not all_candles:
-                return df_local.tail(total_required) if not df_local.empty else pd.DataFrame()
+            return df_local.tail(total_required) if not df_local.empty else pd.DataFrame()
 
         processed_data = []
         for c in all_candles:
@@ -159,19 +203,19 @@ class CapitalConnector(BaseInterface):
                 utc_date = raw_date.tz_convert("UTC").tz_localize(None)
 
             processed_data.append({
-                    "Date": utc_date,
-                    "Open": c["openPrice"]["bid"],
-                    "High": c["highPrice"]["bid"],
-                    "Low": c["lowPrice"]["bid"],
-                    "Close": c["closePrice"]["bid"],
-                    "Volume": c.get("lastTradedVolume", 0)
-                })
+                "Date": utc_date,
+                "Open": c["openPrice"]["bid"],
+                "High": c["highPrice"]["bid"],
+                "Low": c["lowPrice"]["bid"],
+                "Close": c["closePrice"]["bid"],
+                "Volume": c.get("lastTradedVolume", 0)
+            })
                     
         new_df = pd.DataFrame(processed_data)
         new_df.set_index("Date", inplace=True)
 
         if not df_local.empty: 
-            df_final = pd.concat([df_local,new_df])       
+            df_final = pd.concat([df_local, new_df])       
         else:
             df_final = new_df
 
@@ -179,14 +223,29 @@ class CapitalConnector(BaseInterface):
         df_final.sort_index(inplace=True)
         try:
             df_final.sort_index(ascending=False).to_csv(file_name, sep=";")
-            print(f"💾 Zapisano historię na dysku: {file_name} (Od najnowszych do najstarszych)")
-        except PermissionError:
-            print(f"🚨 OSTRZEŻENIE: Plik {file_name} jest otwarty w innym programie (np. Excel)!")
         except Exception as e:
             print(f"🚨 OSTRZEŻENIE: Nieoczekiwany błąd zapisu: {e}")
         
         return df_final.tail(total_required)
 
+    def fetch_candles(self, symbol: str, timeframe: str, days_back: int) -> pd.DataFrame:
+        df_main = self._fetch_single_tf(symbol, timeframe, days_back)
+        if df_main.empty:
+            return df_main
+
+        sub_tf = MAGNIFIER_MAP.get(timeframe)
+        if sub_tf:
+            try:
+                print(f"🔍 [Bar Magnifier] Pobieranie precyzyjnego interwału {sub_tf} dla {timeframe}...")
+                df_sub = self._fetch_single_tf(symbol, sub_tf, days_back)
+                df_main = attach_intrabar_paths(df_main, df_sub, timeframe)
+            except Exception as e:
+                print(f"⚠️ [Bar Magnifier] Nie udało się pobrać {sub_tf}, używam standardowego {timeframe}: {e}")
+                df_main["Intrabar_Path"] = None
+        else:
+            df_main["Intrabar_Path"] = None
+
+        return df_main
 
 
 from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoMessage
@@ -206,7 +265,12 @@ class CTraderConnector(BaseInterface):
         self.access_token = access_token
         self.is_live = is_live
         
+        # Pełna tabela interwałów ProtoOATrendbarPeriod w cTraderze
         self.trendbar_periods = {
+            "1m": 1,
+            "2m": 2,
+            "3m": 3,
+            "4m": 4,
             "5m": 5,    
             "10m": 6,   
             "15m": 7,   
@@ -219,16 +283,11 @@ class CTraderConnector(BaseInterface):
     async def _resolve_account_id(self, writer, reader) -> int:
         """Pobiera listę kont powiązanych z tokenem i znajduje właściwe AccountId"""
         try:
-            # Prawidłowe zapytanie do serwera po tokenie (Payload 2149)
             req = ProtoOAGetAccountListByAccessTokenReq(accessToken=self.access_token)
             await self._send_msg(writer, 2149, req)
-            
-            # Odpowiedź od serwera (Payload 2150)
             res = await self._read_msg(reader, 2150, ProtoOAGetAccountListByAccessTokenRes)
             
-            # Przeszukujemy konta przypisane do tokena
             for acc in res.ctidTraderAccount:
-                # acc.traderLogin to właśnie numer z panelu IC Trading (np. 10112672)
                 if str(acc.ctidTraderAccountId) == str(self.account_id) or str(getattr(acc, 'traderLogin', '')) == str(self.account_id):
                     print(f"✅ [cTrader] Automatycznie zmapowano: Login {self.account_id} -> AccountId {acc.ctidTraderAccountId}")
                     return acc.ctidTraderAccountId
@@ -266,7 +325,7 @@ class CTraderConnector(BaseInterface):
             proto_msg.ParseFromString(data)
             
             if proto_msg.payloadType in (50, 2142): 
-                raise ValueError(f"Odmowa dostępu! Sprawdź poprawność kluczy cTrader API.")
+                raise ValueError("Odmowa dostępu! Sprawdź poprawność kluczy cTrader API.")
                 
             if proto_msg.payloadType == expected_payload_type:
                 res = response_class()
@@ -274,16 +333,14 @@ class CTraderConnector(BaseInterface):
                 return res
 
     def fetch_candles(self, symbol: str, timeframe: str, days_back: int) -> pd.DataFrame:
-        """Synchroniczna funkcja spinająca to dla naszego bota"""
+        """Synchroniczna funkcja spinająca pobieranie interwału głównego oraz Bar Magnifiera"""
         return asyncio.run(self._fetch_async(symbol, timeframe, days_back))
 
-    async def _fetch_async(self, symbol: str, timeframe: str, days_back: int) -> pd.DataFrame:
-        print(f"🔄 [cTrader] Inicjalizacja pobierania danych dla {symbol} ({timeframe})...")
-        
-        # ==========================================
-        # 1. PARAMETRY BUFORA I CZASU
-        # ==========================================
+    def _prepare_buffer_plan(self, symbol: str, timeframe: str, days_back: int):
+        """Sprawdza lokalny bufor CSV i ustala zakres brakujących danych do dociągnięcia z cTradera."""
         intervals_info = {
+            "1m": {"per_hour": 60, "minutes": 1},
+            "2m": {"per_hour": 30, "minutes": 2},
             "5m": {"per_hour": 12, "minutes": 5},
             "10m": {"per_hour": 6, "minutes": 10},
             "15m": {"per_hour": 4, "minutes": 15},
@@ -298,21 +355,16 @@ class CTraderConnector(BaseInterface):
         total_required = math.ceil(days_back * 24 * candles_per_hour)
 
         data_dir = self.get_data_dir()
-        # Prefix ctrader_ żeby pliki giełd nie kłóciły się ze sobą
         file_name = os.path.join(data_dir, f"dane_ctrader_{symbol}_{timeframe}.csv")
 
         df_local = pd.DataFrame()
-        
-        # Daty docelowe (w milisekundach dla cTradera)
         now_ts = int(datetime.now().timestamp() * 1000)
         start_ts = int((datetime.now() - timedelta(days=days_back)).timestamp() * 1000)
 
         fetch_from_ts = start_ts
         fetch_to_ts = now_ts
+        needs_api = True
 
-        # ==========================================
-        # 2. LOGIKA INTELIGENTNEGO BUFORA CSV
-        # ==========================================
         if os.path.exists(file_name):
             print(f"📂 [cTrader] Znalazłem plik {file_name}. Analizuję dane w buforze...")
             df_local = pd.read_csv(file_name, sep=';', index_col="Date", parse_dates=True)
@@ -320,26 +372,118 @@ class CTraderConnector(BaseInterface):
             
             if not df_local.empty:
                 last_date = df_local.index[-1]
+                first_date = df_local.index[0]
                 now_dt = pd.Timestamp.now(tz=last_date.tzinfo)
                 minutes_diff = (now_dt - last_date).total_seconds() / 60.0
+                days_covered = (last_date - first_date).total_seconds() / 86400.0
                 
-                # Jeśli ostatnia świeca jest młodsza niż czas trwania interwału
-                if minutes_diff < tf_minutes:
-                    print(f"✅ [cTrader] Dane w buforze są w 100% świeże. Nie pytam API.")
-                    return df_local.tail(total_required)
-                
-                if len(df_local) < (total_required * 0.9):
-                    print(f"⚠️ [cTrader] Brakuje głębokości historii (Zmieniono okres?). Pobieram pełną paczkę z API.")
+                # Sprawdzamy czy bufor pokrywa żądaną liczbę dni (lub przynajmniej ~85% ze względu na weekendy/limity brokera)
+                has_enough_history = (len(df_local) >= total_required * 0.85) or (days_covered >= days_back * 0.85)
+
+                if minutes_diff < tf_minutes and has_enough_history:
+                    print(f"✅ [cTrader] Dane w buforze ({timeframe}) są w 100% świeże. Nie pytam API.")
+                    needs_api = False
+                elif not has_enough_history:
+                    print(f"⚠️ [cTrader] Brakuje głębokości historii ({timeframe}). Pobieram pełną dostępną paczkę z API.")
                 else:
-                    print(f"⚠️ [cTrader] Bufor zdezaktualizowany. Dociągam brakujące świeczki API...")
-                    # Zakładka bezpieczeństwa: dociągamy od 2 interwałów wstecz, potem usuniemy duplikaty
+                    print(f"⚠️ [cTrader] Bufor ({timeframe}) zdezaktualizowany. Dociągam brakujące świeczki z API...")
                     fetch_from_ts = int((last_date - timedelta(minutes=tf_minutes * 2)).timestamp() * 1000)
 
+        return {
+            "timeframe": timeframe,
+            "file_name": file_name,
+            "df_local": df_local,
+            "fetch_from_ts": fetch_from_ts,
+            "fetch_to_ts": fetch_to_ts,
+            "total_required": total_required,
+            "needs_api": needs_api
+        }
+
+    async def _download_tf_over_socket(self, reader, writer, symbol_id: int, plan: dict) -> pd.DataFrame:
+        """Pobiera brakujące świece dla danego interwału przez otwarte połączenie cTrader i aktualizuje plik CSV."""
+        if not plan["needs_api"]:
+            return plan["df_local"].tail(plan["total_required"])
+
+        timeframe = plan["timeframe"]
+        period = self.trendbar_periods.get(timeframe, 9)
+        current_to_ts = plan["fetch_to_ts"]
+        fetch_from_ts = plan["fetch_from_ts"]
         candles_data = []
 
-        # ==========================================
-        # 3. POŁĄCZENIE I AUTORYZACJA
-        # ==========================================
+        while current_to_ts > fetch_from_ts:
+            bars_req = ProtoOAGetTrendbarsReq(
+                ctidTraderAccountId=self.account_id,
+                fromTimestamp=fetch_from_ts,
+                toTimestamp=current_to_ts,
+                period=period,
+                symbolId=symbol_id
+            )
+            await self._send_msg(writer, 2137, bars_req)
+            bars_res = await self._read_msg(reader, 2138, ProtoOAGetTrendbarsRes)
+            
+            if not bars_res.trendbar:
+                print(f"ℹ️ [cTrader] Dotarto do końca historii u brokera dla interwału {timeframe}.")
+                break
+            
+            batch_data = []
+            for bar in bars_res.trendbar:
+                bar_time = datetime.utcfromtimestamp(bar.utcTimestampInMinutes * 60)
+                divisor = 100000.0 
+                low = bar.low / divisor
+                
+                batch_data.append({
+                    "Date": bar_time,
+                    "Open": low + (bar.deltaOpen / divisor),
+                    "High": low + (bar.deltaHigh / divisor),
+                    "Low": low,
+                    "Close": low + (bar.deltaClose / divisor),
+                    "Volume": bar.volume
+                })
+            
+            candles_data.extend(batch_data)
+            
+            oldest_bar_ts = bars_res.trendbar[0].utcTimestampInMinutes * 60 * 1000
+            if oldest_bar_ts >= current_to_ts:
+                break
+                
+            current_to_ts = oldest_bar_ts - 1
+            await asyncio.sleep(0.08)
+
+        df_local = plan["df_local"]
+        if not candles_data and df_local.empty:
+            return pd.DataFrame()
+            
+        new_df = pd.DataFrame(candles_data) if candles_data else pd.DataFrame()
+        
+        if not new_df.empty:
+            new_df.set_index("Date", inplace=True)
+            df_final = pd.concat([df_local, new_df]) if not df_local.empty else new_df
+            df_final = df_final[~df_final.index.duplicated(keep='last')]
+            df_final.sort_index(inplace=True)
+            
+            try:
+                df_final.sort_index(ascending=False).to_csv(plan["file_name"], sep=";")
+                print(f"💾 [cTrader] Zapisano bufor na dysku: {plan['file_name']} (wierszy: {len(df_final)})")
+            except Exception as e:
+                print(f"🚨 OSTRZEŻENIE: Nieoczekiwany błąd zapisu do pliku: {e}")
+                
+            return df_final.tail(plan["total_required"])
+        else:
+            return df_local.tail(plan["total_required"])
+
+    async def _fetch_async(self, symbol: str, timeframe: str, days_back: int) -> pd.DataFrame:
+        print(f"🔄 [cTrader] Inicjalizacja pobierania danych dla {symbol} ({timeframe} + Bar Magnifier)...")
+        
+        main_plan = self._prepare_buffer_plan(symbol, timeframe, days_back)
+        sub_tf = MAGNIFIER_MAP.get(timeframe)
+        sub_plan = self._prepare_buffer_plan(symbol, sub_tf, days_back) if sub_tf else None
+
+        # Jeśli oba bufory (główny i podrzędny) są świeże na dysku, w ogóle nie łączymy się z API!
+        if not main_plan["needs_api"] and (sub_plan is None or not sub_plan["needs_api"]):
+            df_main = main_plan["df_local"].tail(main_plan["total_required"])
+            df_sub = sub_plan["df_local"].tail(sub_plan["total_required"]) if sub_plan else None
+            return attach_intrabar_paths(df_main, df_sub, timeframe)
+
         context = ssl.create_default_context()
         host = 'live.ctraderapi.com' if self.is_live else 'demo.ctraderapi.com'
         reader, writer = await asyncio.open_connection(host, 5035, ssl=context)
@@ -368,88 +512,28 @@ class CTraderConnector(BaseInterface):
             if symbol_id is None:
                 raise ValueError(f"Nie znaleziono symbolu '{symbol}'. Zobacz czarne okno konsoli!")
 
-            period = self.trendbar_periods.get(timeframe, 9) 
+            # 1. Pobieramy główny interwał (np. 1H)
+            df_main = await self._download_tf_over_socket(reader, writer, symbol_id, main_plan)
             
-            # ==========================================
-            # 4. PAGINACJA (BEZPIECZNA PĘTLA POBIERANIA)
-            # ==========================================
-            current_to_ts = fetch_to_ts
-            
-            while current_to_ts > fetch_from_ts:
-                bars_req = ProtoOAGetTrendbarsReq(
-                    ctidTraderAccountId=self.account_id,
-                    fromTimestamp=fetch_from_ts,
-                    toTimestamp=current_to_ts,
-                    period=period,
-                    symbolId=symbol_id
-                )
-                await self._send_msg(writer, 2137, bars_req)
-                bars_res = await self._read_msg(reader, 2138, ProtoOAGetTrendbarsRes)
-                
-                if not bars_res.trendbar:
-                    break # Dotarliśmy do końca danych u brokera dla tego przedziału
-                
-                batch_data = []
-                for bar in bars_res.trendbar:
-                    # Zamieniamy czas cTradera na standardowego Pandy-owego UTC
-                    bar_time = datetime.utcfromtimestamp(bar.utcTimestampInMinutes * 60)
-                    divisor = 100000.0 
-                    low = bar.low / divisor
-                    
-                    batch_data.append({
-                        "Date": bar_time,
-                        "Open": low + (bar.deltaOpen / divisor),
-                        "High": low + (bar.deltaHigh / divisor),
-                        "Low": low,
-                        "Close": low + (bar.deltaClose / divisor),
-                        "Volume": bar.volume
-                    })
-                
-                candles_data.extend(batch_data)
-                
-                # Zabezpieczenie paginacji: bierzemy NAJSTARSZĄ świeczkę z tej paczki jako nowy limit górny
-                oldest_bar_ts = bars_res.trendbar[0].utcTimestampInMinutes * 60 * 1000
-                if oldest_bar_ts >= current_to_ts:
-                    break # Zabezpieczenie przed nieskończoną pętlą
-                    
-                current_to_ts = oldest_bar_ts - 1 # Przesuwamy okienko w tył
-                await asyncio.sleep(0.1) # Lekki oddech dla serwera API (anty-ban)
+            # 2. Niejawnie pobieramy niższy interwał dla Bar Magnifiera (np. 10m) na tym samym połączeniu
+            df_sub = None
+            if sub_plan is not None and not df_main.empty:
+                try:
+                    print(f"🔍 [Bar Magnifier] Pobieranie podrzędnego interwału {sub_tf} dla {timeframe}...")
+                    df_sub = await self._download_tf_over_socket(reader, writer, symbol_id, sub_plan)
+                except Exception as e:
+                    print(f"⚠️ [Bar Magnifier] Błąd pobierania {sub_tf}, przechodzę na wyższy interwał {timeframe}: {e}")
+                    df_sub = None
                 
         finally:
             writer.close()
             await writer.wait_closed()
 
-        # ==========================================
-        # 5. ŁĄCZENIE I ZAPISYWANIE
-        # ==========================================
-        if not candles_data and df_local.empty:
+        if df_main.empty:
             print("⚠️ [cTrader] Brak danych (Giełda mogła być zamknięta w tym okresie).")
             return pd.DataFrame()
-            
-        new_df = pd.DataFrame(candles_data) if candles_data else pd.DataFrame()
-        
-        if not new_df.empty:
-            new_df.set_index("Date", inplace=True)
-            
-            # Sklejamy bufor z nowymi danymi
-            if not df_local.empty:
-                df_final = pd.concat([df_local, new_df])
-            else:
-                df_final = new_df
-                
-            # Wyrzucamy duplikaty z miejsca "sklejenia" i sortujemy chronologicznie
-            df_final = df_final[~df_final.index.duplicated(keep='last')]
-            df_final.sort_index(inplace=True)
-            
-            try:
-                df_final.sort_index(ascending=False).to_csv(file_name, sep=";")
-                print(f"💾 [cTrader] Pomyślnie nadpisano bufor na dysku: {file_name}")
-            except Exception as e:
-                print(f"🚨 OSTRZEŻENIE: Nieoczekiwany błąd zapisu do pliku: {e}")
-                
-            return df_final.tail(total_required)
-        else:
-            return df_local.tail(total_required)
+
+        return attach_intrabar_paths(df_main, df_sub, timeframe)
 
     def get_all_symbols(self) -> list:
         """Pobiera pełną listę symboli z serwera dla Autocomplete"""
@@ -457,10 +541,9 @@ class CTraderConnector(BaseInterface):
 
     async def _get_symbols_async(self) -> list:
         print("🔄 [cTrader] Pobieranie listy symboli dla podpowiedzi...")
-        import ssl
         context = ssl.create_default_context()
         host = 'live.ctraderapi.com' if self.is_live else 'demo.ctraderapi.com'
-        reader, writer = await asyncio.open_connection('demo.ctraderapi.com', 5035, ssl=context)
+        reader, writer = await asyncio.open_connection(host, 5035, ssl=context)
         
         try:
             app_req = ProtoOAApplicationAuthReq(clientId=self.client_id, clientSecret=self.client_secret)
@@ -490,7 +573,6 @@ class OAuthHandler(BaseHTTPRequestHandler):
         query = parse_qs(urlparse(self.path).query)
         if 'code' in query:
             self.server.auth_code = query['code'][0]
-            # Wysyłamy ładny komunikat do przeglądarki szefa
             self.send_response(200)
             self.send_header('Content-type', 'text/html')
             self.end_headers()
@@ -519,22 +601,17 @@ class OAuthWorker(QThread):
 
     def run(self):
         try:
-            # 1. Startujemy ukryty mini-serwer na porcie 8080
             server = HTTPServer(('localhost', 8080), OAuthHandler)
-            
-            # 2. Otwieramy szefowi przeglądarkę
             auth_url = f"https://openapi.ctrader.com/apps/auth?client_id={self.client_id}&redirect_uri=http://localhost:8080/&scope=trading"
             webbrowser.open(auth_url)
             
-            # 3. Czekamy na DOKŁADNIE JEDNĄ odpowiedź od przeglądarki
             server.handle_request()
             code = getattr(server, 'auth_code', None)
-            server.server_close() # Zamykamy serwer od razu
+            server.server_close()
             
             if not code:
                 raise ValueError("Nie otrzymano kodu autoryzacji.")
                 
-            # 4. Wymieniamy kod na Token (w tle)
             token_url = "https://openapi.ctrader.com/oauth/v2/token"
             data = {
                 "grant_type": "authorization_code",
