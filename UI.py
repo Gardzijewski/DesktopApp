@@ -13,7 +13,7 @@ from queue_ui import QueueUI
 
 # -- Wątki Zewnętrzne i Logika (Obliczenia w tle) --
 from settings_parser import get_settings
-from data_fetcher import CapitalConnector, CTraderConnector, OAuthWorker
+from data_fetcher import CapitalConnector, CTraderConnector, OAuthWorker,CloseHoursProbeWorker
 from backtester_worker import BacktestWorker
 from optimizer import OptimizerWorker
 from queue_worker import QueueWorker
@@ -57,9 +57,65 @@ class BacktesterApp:
 
         self.window.btn_start.clicked.connect(self.run_backtest)
         self.queue_panel.btn_start_queue.clicked.connect(self.start_queue_process)
+
+        self.window.input_symbol.editingFinished.connect(self.probe_market_hours_from_api)
+        self.window.combo_timeframe.currentTextChanged.connect(lambda _: self.probe_market_hours_from_api())
         
+    
+    # ==========================================
+    # === LOGIKA POBIERANIA ODPOWIEDNIEJ GODZINY ZAMKNIECIA ===
+    # ==========================================
+    def _build_current_connector(self):
+        """Tworzy instancję konektora na podstawie aktualnie wpisanych danych logowania."""
+        provider = self.window.combo_provider.currentText()
+        if provider == "Capital":
+            email = self.window.input_email.text().strip()
+            api_key = self.window.input_api_key.text().strip()
+            password = self.window.input_password.text().strip()
+            if email and api_key and password:
+                return CapitalConnector(api_key, password, email)
+        elif provider == "cTrader":
+            client_id = self.window.input_client_id.text().strip()
+            client_secret = self.window.input_client_secret.text().strip()
+            account_id = self.window.input_account_id.text().strip()
+            token = self.window.input_access_token.text().strip()
+            is_live = self.window.chk_is_live.isChecked()
+            if client_id and client_secret and account_id and token:
+                return CTraderConnector(client_id, client_secret, account_id, token, is_live)
+        return None
 
+    def probe_market_hours_from_api(self):
+        symbol = self.window.input_symbol.text().strip()
+        timeframe = self.window.combo_timeframe.currentText()
+        if not symbol:
+            return
 
+        # Jeśli poprzednie zapytanie w tle jeszcze trwa, nie nakładamy kolejnego dla tych samych parametrów
+        if getattr(self, '_last_probed_pair', None) == (symbol.upper(), timeframe, self.window.combo_provider.currentText()):
+            return
+
+        connector = self._build_current_connector()
+        if connector is None:
+            return
+
+        self._last_probed_pair = (symbol.upper(), timeframe, self.window.combo_provider.currentText())
+        self.window.input_close_hour.setPlaceholderText("⏳ Pobieram z API...")
+        self.window.input_friday_close_hour.setPlaceholderText("⏳ Pobieram z API...")
+
+        self.probe_worker = CloseHoursProbeWorker(connector, symbol, timeframe)
+
+        def on_detected(eod_h, fri_h):
+            self.window.input_close_hour.setText(str(eod_h))
+            self.window.input_friday_close_hour.setText(str(fri_h))
+            print(f"✅ [API Auto-EOD] Pobrano z API godziny zamknięcia dla {symbol} ({timeframe}): Dzień = {eod_h}, Piątek = {fri_h}")
+
+        def on_failed(err):
+            self._last_probed_pair = None
+            print(f"⚠️ [API Auto-EOD] Nie udało się pobrać godzin dla {symbol}: {err}")
+
+        self.probe_worker.hours_detected.connect(on_detected)
+        self.probe_worker.probe_failed.connect(on_failed)
+        self.probe_worker.start()
     # ==========================================
     # === LOGIKA BACKTESTERA ===
     # ==========================================
@@ -346,6 +402,7 @@ class BacktesterApp:
                     QListView { background-color: #22222b; color: white; border: 1px solid #3b82f6; }
                     QListView::item:selected { background-color: #3b82f6; }
                 """)
+                completer.activated.connect(lambda _: self.probe_market_hours_from_api())
                 self.window.input_symbol.setCompleter(completer)
                 self.window.input_symbol.clear()
                 self.window.input_symbol.setPlaceholderText("Zacznij pisać (np. US...)")

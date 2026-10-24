@@ -11,6 +11,14 @@ from PySide6.QtCore import QThread, Signal
 import webbrowser
 from urllib.parse import urlparse, parse_qs
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoMessage
+from ctrader_open_api.messages.OpenApiMessages_pb2 import (
+    ProtoOAApplicationAuthReq, ProtoOAApplicationAuthRes,
+    ProtoOAAccountAuthReq, ProtoOAAccountAuthRes,
+    ProtoOASymbolsListReq, ProtoOASymbolsListRes,
+    ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes,
+    ProtoOAGetAccountListByAccessTokenReq, ProtoOAGetAccountListByAccessTokenRes
+)
 
 
 # Mapowanie Bar Magnifier zgodnie z dokumentacją TradingView
@@ -28,6 +36,50 @@ TF_MINUTES = {
     "1m": 1, "2m": 2, "5m": 5, "10m": 10, "15m": 15,
     "30m": 30, "1H": 60, "4H": 240, "1D": 1440
 }
+
+def detect_market_close_hours(df: pd.DataFrame, timeframe: str = "1H") -> tuple[int, int]:
+    """
+    Wylicza bezpośrednio ze świeczek z API:
+    - eod_hour: godzinę ostatniej świecy przed codzienną przerwą sesyjną (Pon-Czw),
+    - fri_hour: godzinę ostatniej świecy w piątek przed przerwą weekendową.
+    """
+    if df is None or df.empty or len(df) < 5:
+        return 21, 21
+
+    tf_min = TF_MINUTES.get(timeframe, 60)
+    idx = df.index.sort_values()
+    time_diffs = (idx[1:] - idx[:-1]).total_seconds() / 60.0
+
+    # 1. Piątek: szukamy świecy piątkowej (weekday == 4), po której następuje przerwa weekendowa (>= 6h = 360 min)
+    friday_gap_mask = (idx[:-1].weekday == 4) & (time_diffs >= 360)
+    friday_last_bars = idx[:-1][friday_gap_mask]
+    if len(friday_last_bars) > 0:
+        fri_hour = int(pd.Series(friday_last_bars.hour).mode().iloc[0])
+    else:
+        fri_idx = idx[idx.weekday == 4]
+        if len(fri_idx) > 0:
+            daily_max_fri = pd.Series(fri_idx).groupby(fri_idx.date).max()
+            fri_hour = int(daily_max_fri.dt.hour.mode().iloc[0])
+        else:
+            fri_hour = 21
+
+    # 2. Dni powszednie (Pon-Czw): szukamy świecy przed codzienną przerwą techniczną (przerwa > 1.5x interwał, min. 45 min)
+    min_break = max(tf_min * 1.5, 45)
+    weekday_break_mask = (idx[:-1].weekday < 4) & (time_diffs >= min_break) & (time_diffs <= 720)
+    weekday_break_bars = idx[:-1][weekday_break_mask]
+
+    if len(weekday_break_bars) > 0:
+        eod_hour = int(pd.Series(weekday_break_bars.hour).mode().iloc[0])
+    else:
+        # Jeśli rynek działa 24h na dobę bez przerwy w ciągu dnia, bierzemy ostatnią świecę doby
+        weekday_idx = idx[idx.weekday < 4]
+        if len(weekday_idx) > 0:
+            daily_max_wd = pd.Series(weekday_idx).groupby(weekday_idx.date).max()
+            eod_hour = int(daily_max_wd.dt.hour.mode().iloc[0])
+        else:
+            eod_hour = fri_hour
+
+    return eod_hour, fri_hour
 
 
 def attach_intrabar_paths(df_main: pd.DataFrame, df_sub: pd.DataFrame, main_tf: str) -> pd.DataFrame:
@@ -246,16 +298,49 @@ class CapitalConnector(BaseInterface):
             df_main["Intrabar_Path"] = None
 
         return df_main
+    
+    def probe_close_hours(self, symbol: str, timeframe: str) -> tuple[int, int]:
+        """Pobiera z API pojedynczą paczkę świec (ostatni tydzień: zwykłe dni + piątek) i zwraca godziny zamknięcia."""
+        intervals = {
+            "5m": "MINUTE_5", "10m": "MINUTE_10", "15m": "MINUTE_15",
+            "30m": "MINUTE_30", "1H": "HOUR", "4H": "HOUR_4", "1D": "DAY"
+        }
+        resolution = intervals.get(timeframe, "HOUR")
+
+        login_url = self.base_url + "/api/v1/session"
+        login_headers = {"X-CAP-API-KEY": self.api_key}
+        login_data = {"identifier": self.email, "password": self.password}
+        login_response = requests.post(login_url, headers=login_headers, json=login_data)
+        if login_response.status_code != 200:
+            raise ValueError("Błąd autoryzacji Capital.com przy sprawdzaniu godzin sesji.")
+
+        prices_headers = {
+            "CST": login_response.headers.get('CST'),
+            "X-SECURITY-TOKEN": login_response.headers.get('X-SECURITY-TOKEN')
+        }
+        prices_url = f"{self.base_url}/api/v1/prices/{symbol.strip().upper()}"
+        response = requests.get(prices_url, headers=prices_headers, params={"resolution": resolution, "max": 1000})
+        if response.status_code != 200:
+            raise ValueError(f"Brak odpowiedzi dla symbolu {symbol} w Capital.com.")
+
+        package = response.json().get("prices", [])
+        if not package:
+            raise ValueError(f"Pusta historia dla symbolu {symbol}.")
+
+        dates = []
+        for c in package:
+            raw_date = pd.to_datetime(c["snapshotTime"])
+            if raw_date.tzinfo is None:
+                utc_date = raw_date.tz_localize("Europe/Warsaw").tz_convert("UTC").tz_localize(None)
+            else:
+                utc_date = raw_date.tz_convert("UTC").tz_localize(None)
+            dates.append(utc_date)
+
+        df_probe = pd.DataFrame({"Close": range(len(dates))}, index=pd.DatetimeIndex(dates))
+        return detect_market_close_hours(df_probe, timeframe)
 
 
-from ctrader_open_api.messages.OpenApiCommonMessages_pb2 import ProtoMessage
-from ctrader_open_api.messages.OpenApiMessages_pb2 import (
-    ProtoOAApplicationAuthReq, ProtoOAApplicationAuthRes,
-    ProtoOAAccountAuthReq, ProtoOAAccountAuthRes,
-    ProtoOASymbolsListReq, ProtoOASymbolsListRes,
-    ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes,
-    ProtoOAGetAccountListByAccessTokenReq, ProtoOAGetAccountListByAccessTokenRes
-)
+
 
 class CTraderConnector(BaseInterface):
     def __init__(self, client_id: str, client_secret: str, account_id: str, access_token: str, is_live: bool = False):
@@ -568,6 +653,63 @@ class CTraderConnector(BaseInterface):
             writer.close()
             await writer.wait_closed()
 
+    def probe_close_hours(self, symbol: str, timeframe: str) -> tuple[int, int]:
+        """Pobiera w jednym szybkim zapytaniu z cTradera ostatnie 7 dni (dni powszednie + piątek) i wylicza godziny zamknięcia."""
+        return asyncio.run(self._probe_close_hours_async(symbol, timeframe))
+
+    async def _probe_close_hours_async(self, symbol: str, timeframe: str) -> tuple[int, int]:
+        context = ssl.create_default_context()
+        host = 'live.ctraderapi.com' if self.is_live else 'demo.ctraderapi.com'
+        reader, writer = await asyncio.open_connection(host, 5035, ssl=context)
+
+        try:
+            app_req = ProtoOAApplicationAuthReq(clientId=self.client_id, clientSecret=self.client_secret)
+            await self._send_msg(writer, 2100, app_req)
+            await self._read_msg(reader, 2101, ProtoOAApplicationAuthRes)
+
+            self.account_id = await self._resolve_account_id(writer, reader)
+
+            acc_req = ProtoOAAccountAuthReq(ctidTraderAccountId=self.account_id, accessToken=self.access_token)
+            await self._send_msg(writer, 2102, acc_req)
+            await self._read_msg(reader, 2103, ProtoOAAccountAuthRes)
+
+            sym_req = ProtoOASymbolsListReq(ctidTraderAccountId=self.account_id)
+            await self._send_msg(writer, 2114, sym_req)
+            sym_res = await self._read_msg(reader, 2115, ProtoOASymbolsListRes)
+
+            symbol_id = None
+            for sym in sym_res.symbol:
+                if sym.symbolName.upper() == symbol.strip().upper():
+                    symbol_id = sym.symbolId
+                    break
+
+            if symbol_id is None:
+                raise ValueError(f"Nie znaleziono symbolu '{symbol}' w cTraderze.")
+
+            period = self.trendbar_periods.get(timeframe, 9)
+            now_ts = int(datetime.now().timestamp() * 1000)
+            from_ts = int((datetime.now() - timedelta(days=7)).timestamp() * 1000)
+
+            bars_req = ProtoOAGetTrendbarsReq(
+                ctidTraderAccountId=self.account_id,
+                fromTimestamp=from_ts,
+                toTimestamp=now_ts,
+                period=period,
+                symbolId=symbol_id
+            )
+            await self._send_msg(writer, 2137, bars_req)
+            bars_res = await self._read_msg(reader, 2138, ProtoOAGetTrendbarsRes)
+
+            if not bars_res.trendbar:
+                raise ValueError(f"Brak świec z ostatnich 7 dni dla symbolu '{symbol}'.")
+
+            dates = [datetime.utcfromtimestamp(bar.utcTimestampInMinutes * 60) for bar in bars_res.trendbar]
+            df_probe = pd.DataFrame({"Close": range(len(dates))}, index=pd.DatetimeIndex(dates))
+            return detect_market_close_hours(df_probe, timeframe)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
 class OAuthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         query = parse_qs(urlparse(self.path).query)
@@ -629,3 +771,20 @@ class OAuthWorker(QThread):
                 
         except Exception as e:
             self.error_occurred.emit(str(e))
+
+class CloseHoursProbeWorker(QThread):
+    hours_detected = Signal(int, int)
+    probe_failed = Signal(str)
+
+    def __init__(self, connector, symbol: str, timeframe: str):
+        super().__init__()
+        self.connector = connector
+        self.symbol = symbol
+        self.timeframe = timeframe
+
+    def run(self):
+        try:
+            eod_h, fri_h = self.connector.probe_close_hours(self.symbol, self.timeframe)
+            self.hours_detected.emit(eod_h, fri_h)
+        except Exception as e:
+            self.probe_failed.emit(str(e))
