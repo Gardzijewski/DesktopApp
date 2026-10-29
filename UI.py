@@ -58,8 +58,14 @@ class BacktesterApp:
         self.window.btn_start.clicked.connect(self.run_backtest)
         self.queue_panel.btn_start_queue.clicked.connect(self.start_queue_process)
 
-        self.window.input_symbol.editingFinished.connect(self.probe_market_hours_from_api)
-        self.window.combo_timeframe.currentTextChanged.connect(lambda _: self.probe_market_hours_from_api())
+       
+        # Inicjalizacja tablic buforujących godziny zamknięcia
+        self.capital_hours_cache = {}
+        self.ctrader_hours_cache = {}
+
+        # Inicjalizacja tablic buforujących listy rynków
+        self.capital_symbols_cache = []
+        self.ctrader_symbols_cache = []
         
     
     # ==========================================
@@ -85,37 +91,77 @@ class BacktesterApp:
         return None
 
     def probe_market_hours_from_api(self):
-        symbol = self.window.input_symbol.text().strip()
+        """Aktualizuje godziny zamknięcia po kliknięciu przycisku. Wykorzystuje tablice pamięci (Cache)."""
+        symbol = self.window.input_symbol.text().strip().upper()
         timeframe = self.window.combo_timeframe.currentText()
+        provider = self.window.combo_provider.currentText()
+
         if not symbol:
+            QMessageBox.warning(self.window, "Brak symbolu", "Najpierw wpisz symbol rynkowy, aby pobrać godziny.")
             return
 
-        # Jeśli poprzednie zapytanie w tle jeszcze trwa, nie nakładamy kolejnego dla tych samych parametrów
-        if getattr(self, '_last_probed_pair', None) == (symbol.upper(), timeframe, self.window.combo_provider.currentText()):
+        # 1. Odczyt właściwej tablicy z pamięci podręcznej (Cache)
+        cache_key = f"{symbol}_{timeframe}"
+        active_cache = self.capital_hours_cache if provider == "Capital" else self.ctrader_hours_cache
+
+        # 2. Sprawdzenie, czy już kiedyś pobieraliśmy ten rynek w tej sesji
+        if cache_key in active_cache:
+            eod_h, fri_h = active_cache[cache_key]
+            self.window.input_close_hour.setText(str(eod_h))
+            self.window.input_friday_close_hour.setText(str(fri_h))
+            print(f"📦 [CACHE] Wczytano zapisane godziny z pamięci: {cache_key} -> (Dzień: {eod_h}, Piątek: {fri_h})")
+            print(f"📊 Stan tablicy {provider}:", active_cache)
+            return
+
+        # 3. Jeśli nie ma w pamięci -> Odpytujemy API (tylko jeden proces naraz)
+        if hasattr(self, 'probe_worker') and self.probe_worker.isRunning():
             return
 
         connector = self._build_current_connector()
         if connector is None:
+            QMessageBox.warning(self.window, "Błąd Autoryzacji", f"Uzupełnij klucze dostępu do brokera {provider}, aby pobrać dane.")
             return
 
-        self._last_probed_pair = (symbol.upper(), timeframe, self.window.combo_provider.currentText())
-        self.window.input_close_hour.setPlaceholderText("⏳ Pobieram z API...")
-        self.window.input_friday_close_hour.setPlaceholderText("⏳ Pobieram z API...")
+        print(f"🌐 [API] Otwieram połączenie z {provider}, aby pobrać godziny dla {symbol}...")
+        self.window.input_close_hour.setPlaceholderText("⏳ Pobieram...")
+        self.window.input_friday_close_hour.setPlaceholderText("⏳ Pobieram...")
+        
+        # Wyłączamy przycisk, aby nikt nie klikał 10 razy naraz
+        if hasattr(self, 'btn_update_hours'):
+            self.btn_update_hours.setEnabled(False)
+            self.btn_update_hours.setText("⏳ Zaktualizuj Godziny Zamknięcia")
 
         self.probe_worker = CloseHoursProbeWorker(connector, symbol, timeframe)
 
         def on_detected(eod_h, fri_h):
             self.window.input_close_hour.setText(str(eod_h))
             self.window.input_friday_close_hour.setText(str(fri_h))
-            print(f"✅ [API Auto-EOD] Pobrano z API godziny zamknięcia dla {symbol} ({timeframe}): Dzień = {eod_h}, Piątek = {fri_h}")
+            
+            # Zapisujemy nowy wynik do tablicy, aby przy kolejnym kliknięciu/kolejkowaniu nie pytać serwera!
+            active_cache[cache_key] = (eod_h, fri_h)
+            
+            print(f"✅ [API] Sukces! Zapisano do tablicy {cache_key} -> (Dzień: {eod_h}, Piątek: {fri_h})")
+            print(f"📊 Nowy stan tablicy {provider}:", active_cache)
+            
+            if hasattr(self, 'btn_update_hours'):
+                self.btn_update_hours.setEnabled(True)
+                self.btn_update_hours.setText("Zaktualizuj Godziny Zamknięcia")
 
         def on_failed(err):
-            self._last_probed_pair = None
-            print(f"⚠️ [API Auto-EOD] Nie udało się pobrać godzin dla {symbol}: {err}")
+            print(f"❌ [API BŁĄD] Nie udało się pobrać godzin: {err}")
+            QMessageBox.critical(self.window, "Błąd Pobierania", f"Nie udało się pobrać godzin z serwera:\n{err}")
+            
+            self.window.input_close_hour.clear()
+            self.window.input_friday_close_hour.clear()
+            
+            if hasattr(self, 'btn_update_hours'):
+                self.btn_update_hours.setEnabled(True)
+                self.btn_update_hours.setText("Zaktualizuj Godziny Zamknięcia")
 
         self.probe_worker.hours_detected.connect(on_detected)
         self.probe_worker.probe_failed.connect(on_failed)
         self.probe_worker.start()
+
     # ==========================================
     # === LOGIKA BACKTESTERA ===
     # ==========================================
@@ -373,47 +419,65 @@ class BacktesterApp:
 
     def load_symbols_to_autocomplete(self):
         from PySide6.QtWidgets import QCompleter
-        provider = self.window.combo_provider.currentText()
-        if provider != "cTrader":
-            QMessageBox.information(self.window, "Info", "Pobieranie symboli działa obecnie tylko dla cTrader.")
-            return
-            
-        client_id = self.window.input_client_id.text().strip()
-        client_secret = self.window.input_client_secret.text().strip()
-        account_id = self.window.input_account_id.text().strip()
-        token = self.window.input_access_token.text().strip()
         
-        if not client_id or not token:
-            QMessageBox.warning(self.window, "Błąd", "Najpierw uzupełnij klucze cTrader po lewej stronie!")
+        provider = self.window.combo_provider.currentText()
+        
+        # 1. Sprawdzamy czy mamy już rynki w pamięci aplikacji
+        active_cache = self.capital_symbols_cache if provider == "Capital" else self.ctrader_symbols_cache
+        
+        if active_cache:
+            # Jeśli tablica nie jest pusta, ładujemy completera od razu i przerywamy funkcję
+            completer = QCompleter(active_cache)
+            completer.setCaseSensitivity(Qt.CaseInsensitive)
+            completer.popup().setStyleSheet("""
+                QListView { background-color: #22222b; color: white; border: 1px solid #3b82f6; }
+                QListView::item:selected { background-color: #3b82f6; }
+            """)
+            self.window.input_symbol.setCompleter(completer)
+            self.window.input_symbol.clear()
+            self.window.input_symbol.setPlaceholderText("Zacznij pisać (np. US...)")
+            print(f"📦 [CACHE] Wczytano {len(active_cache)} rynków bezpośrednio z pamięci dla: {provider}")
             return
             
-        self.btn_fetch_symbols.setText("⏳")
-        self.btn_fetch_symbols.setEnabled(False)
+        # 2. Tablica jest pusta (pierwsze kliknięcie po odpaleniu programu) -> Pobieramy z API
+        if hasattr(self, 'btn_fetch_symbols'):
+            self.btn_fetch_symbols.setText("⏳ Zaciąganie...")
+            self.btn_fetch_symbols.setEnabled(False)
         QApplication.processEvents() 
         
         try:
-            is_live = self.window.chk_is_live.isChecked()
-            connector = CTraderConnector(client_id, client_secret, account_id, token, is_live)
+            connector = self._build_current_connector()
+            if connector is None:
+                QMessageBox.warning(self.window, "Błąd", "Najpierw uzupełnij klucze dla wybranego brokera po lewej stronie!")
+                return
+                
             symbols = connector.get_all_symbols()
+            
             if symbols:
+                # Zapisujemy rynki do tablicy na przyszłość!
+                if provider == "Capital":
+                    self.capital_symbols_cache = symbols
+                else:
+                    self.ctrader_symbols_cache = symbols
+                    
                 completer = QCompleter(symbols)
                 completer.setCaseSensitivity(Qt.CaseInsensitive)
                 completer.popup().setStyleSheet("""
                     QListView { background-color: #22222b; color: white; border: 1px solid #3b82f6; }
                     QListView::item:selected { background-color: #3b82f6; }
                 """)
-                completer.activated.connect(lambda _: self.probe_market_hours_from_api())
                 self.window.input_symbol.setCompleter(completer)
                 self.window.input_symbol.clear()
                 self.window.input_symbol.setPlaceholderText("Zacznij pisać (np. US...)")
-                QMessageBox.information(self.window, "Gotowe!", f"Zassano {len(symbols)} symboli.")
+                QMessageBox.information(self.window, "Gotowe!", f"Pomyślnie zassano {len(symbols)} symboli. Zapisano w pamięci podręcznej.")
             else:
-                QMessageBox.warning(self.window, "Błąd", "Nie udało się pobrać listy.")
+                QMessageBox.warning(self.window, "Błąd", "Nie udało się pobrać listy lub API zwróciło pusty wynik.")
         except Exception as e:
-            QMessageBox.critical(self.window, "Krytyczny Błąd", str(e))
+            QMessageBox.critical(self.window, "Błąd", str(e))
         finally:
-            self.btn_fetch_symbols.setText("🔄")
-            self.btn_fetch_symbols.setEnabled(True)
+            if hasattr(self, 'btn_fetch_symbols'):
+                self.btn_fetch_symbols.setText("Zaciągnij rynki")
+                self.btn_fetch_symbols.setEnabled(True)
 
     # ==========================================
     # === PLIKI I KONFIGURACJE ===
