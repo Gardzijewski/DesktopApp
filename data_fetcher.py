@@ -301,8 +301,8 @@ class CapitalConnector(BaseInterface):
         return df_main
 
     def get_all_symbols(self) -> list:
-        """Pobiera pełną listę symboli z Capital.com za pomocą drzewa nawigacji (Market Navigation)."""
-        print("🔄 [Capital] Start eksploracji drzewa marketnavigation...")
+        """Pobiera listę głównych instrumentów z Capital.com za pomocą zapytań o popularne frazy."""
+        print("🔄 [Capital] Rozpoczynam pobieranie głównych instrumentów (J225, US100, DE40 itp.)...")
         login_url = self.base_url + "/api/v1/session"
         login_headers = {"X-CAP-API-KEY": self.api_key}
         login_data = {"identifier": self.email, "password": self.password}
@@ -319,39 +319,29 @@ class CapitalConnector(BaseInterface):
             }
             
             all_symbols = set()
-            nodes_to_visit = [""] # Pusty string pobiera "Główny katalog" z API
             
-            # Pętla eksplorująca foldery
-            while nodes_to_visit:
-                current_node = nodes_to_visit.pop(0)
-                url = f"{self.base_url}/api/v1/marketnavigation/{current_node}" if current_node else f"{self.base_url}/api/v1/marketnavigation"
-                
-                # ODKOMENTUJ tę linię, jeśli chcesz śledzić w konsoli każdy sprawdzany folder
-                print(f"🔍 [Capital Debug] Pukam do węzła URL: {url}")
-                
-                res = requests.get(url, headers=headers)
+            # Zapytania wyłapujące główne instrumenty.
+            # API wyszuka te frazy zarówno w nazwach jak i w kodach (np. "US" wyłapie US100, US500, US30).
+            # "225" wyłapie J225/JP225, "40" wyłapie DE40/UK40.
+            search_phrases = ["US", "DE", "UK", "EU", "HK", "AU", "FR", "225", "50", "40", "100", "500"]
+            
+            market_url = f"{self.base_url}/api/v1/markets"
+            
+            for phrase in search_phrases:
+                res = requests.get(market_url, headers=headers, params={"searchTerm": phrase})
                 if res.status_code == 200:
                     data = res.json()
-                    
-                    # 1. Dorzucamy podfoldery do kolejki
-                    for node in data.get("nodes", []):
-                        if "id" in node:
-                            nodes_to_visit.append(node["id"])
-                            
-                    # 2. Zbieramy instrumenty
                     for market in data.get("markets", []):
                         epic = market.get("epic")
                         if epic:
                             all_symbols.add(epic)
-                else:
-                    print(f"⚠️ [Capital Debug] Odrzucono dostęp do węzła '{current_node}'. Status: {res.status_code}")
-                    
+            
             symbols_list = sorted(list(all_symbols))
-            print(f"✅ [Capital] Przeskanowano drzewo! Zebrano łącznie: {len(symbols_list)} rynków.")
+            print(f"✅ [Capital] Pomyślnie zaciągnięto {len(symbols_list)} pasujących rynków z bazy.")
             return symbols_list
             
         except Exception as e:
-            print(f"❌ [Capital Debug] Wystąpił błąd podczas skanowania: {e}")
+            print(f"❌ [Capital Debug] Wystąpił błąd podczas pobierania rynków: {e}")
             return []
     
     def probe_close_hours(self, symbol: str, timeframe: str) -> tuple[int, int]:
