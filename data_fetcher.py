@@ -16,6 +16,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAApplicationAuthReq, ProtoOAApplicationAuthRes,
     ProtoOAAccountAuthReq, ProtoOAAccountAuthRes,
     ProtoOASymbolsListReq, ProtoOASymbolsListRes,
+    ProtoOASymbolByIdReq, ProtoOASymbolByIdRes,
     ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes,
     ProtoOAGetAccountListByAccessTokenReq, ProtoOAGetAccountListByAccessTokenRes
 )
@@ -298,46 +299,121 @@ class CapitalConnector(BaseInterface):
             df_main["Intrabar_Path"] = None
 
         return df_main
+
+    def get_all_symbols(self) -> list:
+        """Pobiera listę głównych instrumentów z Capital.com za pomocą zapytań o popularne frazy."""
+        print("🔄 [Capital] Rozpoczynam pobieranie głównych instrumentów (J225, US100, DE40 itp.)...")
+        login_url = self.base_url + "/api/v1/session"
+        login_headers = {"X-CAP-API-KEY": self.api_key}
+        login_data = {"identifier": self.email, "password": self.password}
+        
+        try:
+            login_response = requests.post(login_url, headers=login_headers, json=login_data)
+            if login_response.status_code != 200:
+                print(f"❌ [Capital Debug] Błąd autoryzacji: {login_response.text}")
+                return []
+                
+            headers = {
+                "CST": login_response.headers.get('CST'),
+                "X-SECURITY-TOKEN": login_response.headers.get('X-SECURITY-TOKEN')
+            }
+            
+            all_symbols = set()
+            
+            # Zapytania wyłapujące główne instrumenty.
+            # API wyszuka te frazy zarówno w nazwach jak i w kodach (np. "US" wyłapie US100, US500, US30).
+            # "225" wyłapie J225/JP225, "40" wyłapie DE40/UK40.
+            search_phrases = ["US", "DE", "UK", "EU", "HK", "AU", "FR", "225", "50", "40", "100", "500"]
+            
+            market_url = f"{self.base_url}/api/v1/markets"
+            
+            for phrase in search_phrases:
+                res = requests.get(market_url, headers=headers, params={"searchTerm": phrase})
+                if res.status_code == 200:
+                    data = res.json()
+                    for market in data.get("markets", []):
+                        epic = market.get("epic")
+                        if epic:
+                            all_symbols.add(epic)
+            
+            symbols_list = sorted(list(all_symbols))
+            print(f"✅ [Capital] Pomyślnie zaciągnięto {len(symbols_list)} pasujących rynków z bazy.")
+            return symbols_list
+            
+        except Exception as e:
+            print(f"❌ [Capital Debug] Wystąpił błąd podczas pobierania rynków: {e}")
+            return []
     
     def probe_close_hours(self, symbol: str, timeframe: str) -> tuple[int, int]:
-        """Pobiera z API pojedynczą paczkę świec (ostatni tydzień: zwykłe dni + piątek) i zwraca godziny zamknięcia."""
-        intervals = {
-            "5m": "MINUTE_5", "10m": "MINUTE_10", "15m": "MINUTE_15",
-            "30m": "MINUTE_30", "1H": "HOUR", "4H": "HOUR_4", "1D": "DAY"
-        }
-        resolution = intervals.get(timeframe, "HOUR")
+        """Pobiera oficjalne godziny sesji bezpośrednio z metadanych rynku Capital.com."""
+        import pytz
+
+        # Czysty symbol wpisany przez użytkownika
+        api_symbol = symbol.strip().upper()
 
         login_url = self.base_url + "/api/v1/session"
         login_headers = {"X-CAP-API-KEY": self.api_key}
         login_data = {"identifier": self.email, "password": self.password}
         login_response = requests.post(login_url, headers=login_headers, json=login_data)
         if login_response.status_code != 200:
-            raise ValueError("Błąd autoryzacji Capital.com przy sprawdzaniu godzin sesji.")
+            raise ValueError("Błąd autoryzacji Capital.com przy pobieraniu godzin.")
 
-        prices_headers = {
+        headers = {
             "CST": login_response.headers.get('CST'),
             "X-SECURITY-TOKEN": login_response.headers.get('X-SECURITY-TOKEN')
         }
-        prices_url = f"{self.base_url}/api/v1/prices/{symbol.strip().upper()}"
-        response = requests.get(prices_url, headers=prices_headers, params={"resolution": resolution, "max": 1000})
+
+        # Krok 1: Próba pobrania bezpośrednio
+        market_url = f"{self.base_url}/api/v1/markets/{api_symbol}"
+        response = requests.get(market_url, headers=headers)
+
+        # Krok 2: Jeśli to np. HK50 (a w Capitalu nazywa się HSI), używamy wyszukiwarki
         if response.status_code != 200:
-            raise ValueError(f"Brak odpowiedzi dla symbolu {symbol} w Capital.com.")
+            search_res = requests.get(f"{self.base_url}/api/v1/markets", headers=headers, params={"searchTerm": symbol.strip()})
+            if search_res.status_code == 200:
+                markets = search_res.json().get("markets", [])
+                if markets:
+                    found_epic = markets[0].get("epic")
+                    if found_epic:
+                        api_symbol = found_epic
+                        response = requests.get(f"{self.base_url}/api/v1/markets/{api_symbol}", headers=headers)
 
-        package = response.json().get("prices", [])
-        if not package:
-            raise ValueError(f"Pusta historia dla symbolu {symbol}.")
+        if response.status_code != 200:
+            raise ValueError(f"Nie znaleziono danych rynku dla '{symbol}'.")
 
-        dates = []
-        for c in package:
-            raw_date = pd.to_datetime(c["snapshotTime"])
-            if raw_date.tzinfo is None:
-                utc_date = raw_date.tz_localize("Europe/Warsaw").tz_convert("UTC").tz_localize(None)
-            else:
-                utc_date = raw_date.tz_convert("UTC").tz_localize(None)
-            dates.append(utc_date)
+        instrument_data = response.json().get("instrument", {})
+        opening_hours = instrument_data.get("openingHours", {})
+        if not opening_hours:
+            raise ValueError(f"Broker nie zwrócił tabeli openingHours dla '{symbol}'.")
 
-        df_probe = pd.DataFrame({"Close": range(len(dates))}, index=pd.DatetimeIndex(dates))
-        return detect_market_close_hours(df_probe, timeframe)
+        # Parsing strefy i interwałów
+        zone_str = opening_hours.get("zone", "UTC") or "UTC"
+        try:
+            market_tz = pytz.timezone(zone_str)
+        except Exception:
+            market_tz = pytz.UTC
+
+        now_base = datetime.now(market_tz)
+
+        def slot_end_to_utc_hour(slot_str: str) -> tuple[int, int]:
+            end_part = slot_str.split("-")[-1].strip()
+            h, m = map(int, end_part.split(":")[:2])
+            if h == 24: h, m = 0, 0
+            dt_local = now_base.replace(hour=h, minute=m, second=0, microsecond=0)
+            dt_utc = dt_local.astimezone(pytz.UTC)
+            return dt_utc.hour, dt_utc.minute
+
+        def parse_day_close(day_intervals: list, is_friday: bool) -> int:
+            if not day_intervals: return 20 if is_friday else 0
+            # Sprawdzamy końcówkę ostatniej sesji danego dnia
+            eh, em = slot_end_to_utc_hour(day_intervals[-1])
+            if eh == 0 and em == 0: return 0
+            return eh if em > 0 else (eh - 1 if eh > 0 else 0)
+
+        wd_slots = opening_hours.get("wed") or opening_hours.get("tue") or opening_hours.get("mon") or []
+        fri_slots = opening_hours.get("fri") or []
+
+        return parse_day_close(wd_slots, is_friday=False), parse_day_close(fri_slots, is_friday=True)
 
 
 
@@ -658,6 +734,8 @@ class CTraderConnector(BaseInterface):
         return asyncio.run(self._probe_close_hours_async(symbol, timeframe))
 
     async def _probe_close_hours_async(self, symbol: str, timeframe: str) -> tuple[int, int]:
+        """Pobiera twardy harmonogram sesji (schedule) z metadanych cTradera (ProtoOASymbolByIdReq)."""
+        import pytz
         context = ssl.create_default_context()
         host = 'live.ctraderapi.com' if self.is_live else 'demo.ctraderapi.com'
         reader, writer = await asyncio.open_connection(host, 5035, ssl=context)
@@ -684,28 +762,59 @@ class CTraderConnector(BaseInterface):
                     break
 
             if symbol_id is None:
-                raise ValueError(f"Nie znaleziono symbolu '{symbol}' w cTraderze.")
+                raise ValueError(f"Nie znaleziono symbolu '{symbol}' u brokera cTrader.")
 
-            period = self.trendbar_periods.get(timeframe, 9)
-            now_ts = int(datetime.now().timestamp() * 1000)
-            from_ts = int((datetime.now() - timedelta(days=7)).timestamp() * 1000)
+            # Strzał po pełną specyfikację symbolu i harmonogram sesji
+            full_sym_req = ProtoOASymbolByIdReq(ctidTraderAccountId=self.account_id, symbolId=[symbol_id])
+            await self._send_msg(writer, 2116, full_sym_req)
+            full_sym_res = await self._read_msg(reader, 2117, ProtoOASymbolByIdRes)
 
-            bars_req = ProtoOAGetTrendbarsReq(
-                ctidTraderAccountId=self.account_id,
-                fromTimestamp=from_ts,
-                toTimestamp=now_ts,
-                period=period,
-                symbolId=symbol_id
-            )
-            await self._send_msg(writer, 2137, bars_req)
-            bars_res = await self._read_msg(reader, 2138, ProtoOAGetTrendbarsRes)
+            if full_sym_res.symbol and len(full_sym_res.symbol[0].schedule) > 0:
+                sym_entity = full_sym_res.symbol[0]
+                tz_name = getattr(sym_entity, "scheduleTimeZone", "UTC") or "UTC"
+                try:
+                    sched_tz = pytz.timezone(tz_name)
+                except Exception:
+                    sched_tz = pytz.UTC
 
-            if not bars_res.trendbar:
-                raise ValueError(f"Brak świec z ostatnich 7 dni dla symbolu '{symbol}'.")
+                now_local = datetime.now(sched_tz)
+                days_since_sunday = (now_local.weekday() + 1) % 7
+                sunday_naive = (now_local - timedelta(days=days_since_sunday)).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+                sunday_00 = sched_tz.localize(sunday_naive)
 
-            dates = [datetime.utcfromtimestamp(bar.utcTimestampInMinutes * 60) for bar in bars_res.trendbar]
-            df_probe = pd.DataFrame({"Close": range(len(dates))}, index=pd.DatetimeIndex(dates))
-            return detect_market_close_hours(df_probe, timeframe)
+                utc_intervals = []
+                for iv in sym_entity.schedule:
+                    s_local = sched_tz.normalize(sunday_00 + timedelta(seconds=iv.startSecond))
+                    e_local = sched_tz.normalize(sunday_00 + timedelta(seconds=iv.endSecond))
+                    utc_intervals.append((s_local.astimezone(pytz.UTC), e_local.astimezone(pytz.UTC)))
+
+                # W piątek szukamy końca ostatniego interwału handlowego
+                fri_ends = [e for (_, e) in utc_intervals if e.weekday() == 4]
+                if fri_ends:
+                    last_fri_end = max(fri_ends)
+                    fri_h = last_fri_end.hour if last_fri_end.minute > 0 else (last_fri_end.hour - 1 if last_fri_end.hour > 0 else 0)
+                else:
+                    fri_h = 0
+
+                # W dzień powszedni sprawdzamy, czy pokrywa północ (0)
+                covers_midnight = any(
+                    (s.weekday() < 4 and e.weekday() > s.weekday() and not (e.hour == 0 and e.minute == 0))
+                    or (e.weekday() <= 4 and e.hour == 0 and e.minute == 0)
+                    for (s, e) in utc_intervals
+                )
+                if covers_midnight:
+                    eod_h = 0
+                else:
+                    wd_ends = [e for (_, e) in utc_intervals if e.weekday() < 4]
+                    if wd_ends:
+                        last_wd_end = max(wd_ends, key=lambda dt: (dt.hour, dt.minute))
+                        eod_h = last_wd_end.hour if last_wd_end.minute > 0 else (last_wd_end.hour - 1 if last_wd_end.hour > 0 else 0)
+                    else:
+                        eod_h = 0
+
+                return eod_h, fri_h
+
+            raise ValueError(f"Brak przypisanego harmonogramu sesji dla '{symbol}'.")
         finally:
             writer.close()
             await writer.wait_closed()

@@ -1,6 +1,6 @@
 from PySide6.QtWidgets import (QVBoxLayout, QHBoxLayout, QPushButton, QLabel, 
                                QWidget, QFrame, QScrollArea, QFormLayout, 
-                               QComboBox, QLineEdit, QCheckBox)
+                               QComboBox, QLineEdit, QCheckBox, QSizePolicy)
 from PySide6.QtCore import Qt
 
 class SettingsUIHelper:
@@ -116,15 +116,36 @@ class SettingsUIHelper:
         app_instance.window.combo_timeframe.setCurrentText("1H")
         form_layout.addRow("Interwał (Timeframe):", app_instance.window.combo_timeframe)
 
-        symbol_layout = QHBoxLayout()
-        symbol_layout.setContentsMargins(0, 0, 0, 0)
         app_instance.window.input_symbol = QLineEdit("USTEC")
-        app_instance.btn_fetch_symbols = QPushButton("🔄")
-        app_instance.btn_fetch_symbols.setFixedWidth(40)
+        
+        # Przycisk nr 1: Zaciąganie bazy symboli (do podpowiedzi)
+        app_instance.btn_fetch_symbols = QPushButton("Zaciągnij rynki")
         app_instance.btn_fetch_symbols.clicked.connect(app_instance.load_symbols_to_autocomplete)
-        symbol_layout.addWidget(app_instance.window.input_symbol)
-        symbol_layout.addWidget(app_instance.btn_fetch_symbols)
-        form_layout.addRow("Symbol rynkowy:", symbol_layout)
+        
+        # Przycisk nr 2: Zaciąganie godzin zamknięcia z API 
+        app_instance.btn_update_hours = QPushButton("Zaktualizuj Godziny Zamknięcia")
+        app_instance.btn_update_hours.clicked.connect(app_instance.probe_market_hours_from_api)
+
+        # Standardowy dodatek do formularza
+        form_layout.addRow("Symbol rynkowy:", app_instance.window.input_symbol)
+
+        # Kontener na przyciski
+        btn_container = QWidget()
+        btn_layout = QHBoxLayout(btn_container)
+        btn_layout.setContentsMargins(0, 0, 0, 0)
+        btn_layout.setSpacing(10)
+
+        # Przyciski wypełniające całą szerokość
+        app_instance.btn_fetch_symbols.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        app_instance.btn_update_hours.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        app_instance.btn_fetch_symbols.setCursor(Qt.PointingHandCursor)
+        app_instance.btn_update_hours.setCursor(Qt.PointingHandCursor)
+
+        btn_layout.addWidget(app_instance.btn_fetch_symbols)
+        btn_layout.addWidget(app_instance.btn_update_hours)
+
+        # Dodanie całego kontenera jako "pojedynczego widgetu" rozciąga go na całą dostępną szerokość form_layout
+        form_layout.addRow(btn_container)
 
         app_instance.window.combo_candle_count = QComboBox()
         app_instance.window.combo_candle_count.addItems(["1 świeca", "2 świece", "3 świece", "4 świece", "5 świec", "6 świec"])
