@@ -20,7 +20,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAGetTrendbarsReq, ProtoOAGetTrendbarsRes,
     ProtoOAGetAccountListByAccessTokenReq, ProtoOAGetAccountListByAccessTokenRes
 )
-
+import pytz
 
 # Mapowanie Bar Magnifier zgodnie z dokumentacją TradingView
 MAGNIFIER_MAP = {
@@ -346,7 +346,7 @@ class CapitalConnector(BaseInterface):
     
     def probe_close_hours(self, symbol: str, timeframe: str) -> tuple[int, int]:
         """Pobiera oficjalne godziny sesji bezpośrednio z metadanych rynku Capital.com."""
-        import pytz
+        
 
         # Czysty symbol wpisany przez użytkownika
         api_symbol = symbol.strip().upper()
@@ -382,7 +382,9 @@ class CapitalConnector(BaseInterface):
             raise ValueError(f"Nie znaleziono danych rynku dla '{symbol}'.")
 
         instrument_data = response.json().get("instrument", {})
+        print("Dane: " + str(instrument_data))
         opening_hours = instrument_data.get("openingHours", {})
+        print("Godziny" + str(opening_hours))
         if not opening_hours:
             raise ValueError(f"Broker nie zwrócił tabeli openingHours dla '{symbol}'.")
 
@@ -768,7 +770,7 @@ class CTraderConnector(BaseInterface):
             full_sym_req = ProtoOASymbolByIdReq(ctidTraderAccountId=self.account_id, symbolId=[symbol_id])
             await self._send_msg(writer, 2116, full_sym_req)
             full_sym_res = await self._read_msg(reader, 2117, ProtoOASymbolByIdRes)
-
+            
             if full_sym_res.symbol and len(full_sym_res.symbol[0].schedule) > 0:
                 sym_entity = full_sym_res.symbol[0]
                 tz_name = getattr(sym_entity, "scheduleTimeZone", "UTC") or "UTC"
@@ -786,6 +788,8 @@ class CTraderConnector(BaseInterface):
                 for iv in sym_entity.schedule:
                     s_local = sched_tz.normalize(sunday_00 + timedelta(seconds=iv.startSecond))
                     e_local = sched_tz.normalize(sunday_00 + timedelta(seconds=iv.endSecond))
+                    # print("Poczatek: " + str(s_local))
+                    # print("Koniec: " + str(e_local))
                     utc_intervals.append((s_local.astimezone(pytz.UTC), e_local.astimezone(pytz.UTC)))
 
                 # W piątek szukamy końca ostatniego interwału handlowego

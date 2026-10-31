@@ -426,13 +426,13 @@ class FastBacktester:
         self.multiplier_3 = float(settings['multiplier_3'])
         self.multiplier_4 = float(settings['multiplier_4'])
         self.multiplier_5 = float(settings['multiplier_5'])
-
-        if self.settings["timeframe"] == "5m": self.time_limit = self.channel_duration//5
-        elif self.settings["timeframe"] == "10m": self.time_limit = self.channel_duration//10
-        elif self.settings["timeframe"] == "15m": self.time_limit = self.channel_duration//15
-        elif self.settings["timeframe"] == "30m": self.time_limit = self.channel_duration//30
-        elif self.settings["timeframe"] == "1H": self.time_limit = self.channel_duration//60
-        elif self.settings["timeframe"] == "4H": self.time_limit = self.channel_duration//240
+        
+        if self.settings["timeframe"] == "5m": self.time_limit = max(1, self.channel_duration // 5)
+        elif self.settings["timeframe"] == "10m": self.time_limit = max(1, self.channel_duration // 10)
+        elif self.settings["timeframe"] == "15m": self.time_limit = max(1, self.channel_duration // 15)
+        elif self.settings["timeframe"] == "30m": self.time_limit = max(1, self.channel_duration // 30)
+        elif self.settings["timeframe"] == "1H": self.time_limit = max(1, self.channel_duration // 60)
+        elif self.settings["timeframe"] == "4H": self.time_limit = max(1, self.channel_duration // 240)
         else: self.time_limit = 1
 
     def backtest(self):
