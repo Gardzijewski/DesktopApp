@@ -90,78 +90,110 @@ class BacktesterApp:
                 return CTraderConnector(client_id, client_secret, account_id, token, is_live)
         return None
 
+    # def probe_market_hours_from_api(self):
+    #     """Aktualizuje godziny zamknięcia po kliknięciu przycisku. Wykorzystuje tablice pamięci (Cache)."""
+    #     symbol = self.window.input_symbol.text().strip().upper()
+    #     timeframe = self.window.combo_timeframe.currentText()
+    #     provider = self.window.combo_provider.currentText()
+
+    #     if not symbol:
+    #         QMessageBox.warning(self.window, "Brak symbolu", "Najpierw wpisz symbol rynkowy, aby pobrać godziny.")
+    #         return
+
+    #     # 1. Odczyt właściwej tablicy z pamięci podręcznej (Cache)
+    #     cache_key = f"{symbol}_{timeframe}"
+    #     active_cache = self.capital_hours_cache if provider == "Capital" else self.ctrader_hours_cache
+
+    #     # 2. Sprawdzenie, czy już kiedyś pobieraliśmy ten rynek w tej sesji
+    #     if cache_key in active_cache:
+    #         eod_h, fri_h = active_cache[cache_key]
+    #         self.window.input_close_hour.setText(str(eod_h))
+    #         self.window.input_friday_close_hour.setText(str(fri_h))
+    #         print(f"📦 [CACHE] Wczytano zapisane godziny z pamięci: {cache_key} -> (Dzień: {eod_h}, Piątek: {fri_h})")
+    #         print(f"📊 Stan tablicy {provider}:", active_cache)
+    #         return
+
+    #     # 3. Jeśli nie ma w pamięci -> Odpytujemy API (tylko jeden proces naraz)
+    #     if hasattr(self, 'probe_worker') and self.probe_worker.isRunning():
+    #         return
+
+    #     connector = self._build_current_connector()
+    #     if connector is None:
+    #         QMessageBox.warning(self.window, "Błąd Autoryzacji", f"Uzupełnij klucze dostępu do brokera {provider}, aby pobrać dane.")
+    #         return
+
+    #     print(f"🌐 [API] Otwieram połączenie z {provider}, aby pobrać godziny dla {symbol}...")
+    #     self.window.input_close_hour.setPlaceholderText("⏳ Pobieram...")
+    #     self.window.input_friday_close_hour.setPlaceholderText("⏳ Pobieram...")
+        
+    #     # Wyłączamy przycisk, aby nikt nie klikał 10 razy naraz
+    #     if hasattr(self, 'btn_update_hours'):
+    #         self.btn_update_hours.setEnabled(False)
+    #         self.btn_update_hours.setText("⏳ Zaktualizuj Godziny Zamknięcia")
+
+    #     self.probe_worker = CloseHoursProbeWorker(connector, symbol, timeframe)
+
+    #     def on_detected(eod_h, fri_h):
+    #         self.window.input_close_hour.setText(str(eod_h))
+    #         self.window.input_friday_close_hour.setText(str(fri_h))
+            
+    #         # Zapisujemy nowy wynik do tablicy, aby przy kolejnym kliknięciu/kolejkowaniu nie pytać serwera!
+    #         active_cache[cache_key] = (eod_h, fri_h)
+            
+    #         print(f"✅ [API] Sukces! Zapisano do tablicy {cache_key} -> (Dzień: {eod_h}, Piątek: {fri_h})")
+    #         print(f"📊 Nowy stan tablicy {provider}:", active_cache)
+            
+    #         if hasattr(self, 'btn_update_hours'):
+    #             self.btn_update_hours.setEnabled(True)
+    #             self.btn_update_hours.setText("Zaktualizuj Godziny Zamknięcia")
+
+    #     def on_failed(err):
+    #         print(f"❌ [API BŁĄD] Nie udało się pobrać godzin: {err}")
+    #         QMessageBox.critical(self.window, "Błąd Pobierania", f"Nie udało się pobrać godzin z serwera:\n{err}")
+            
+    #         self.window.input_close_hour.clear()
+    #         self.window.input_friday_close_hour.clear()
+            
+    #         if hasattr(self, 'btn_update_hours'):
+    #             self.btn_update_hours.setEnabled(True)
+    #             self.btn_update_hours.setText("Zaktualizuj Godziny Zamknięcia")
+
+    #     self.probe_worker.hours_detected.connect(on_detected)
+    #     self.probe_worker.probe_failed.connect(on_failed)
+    #     self.probe_worker.start()
+
     def probe_market_hours_from_api(self):
-        """Aktualizuje godziny zamknięcia po kliknięciu przycisku. Wykorzystuje tablice pamięci (Cache)."""
+        """
+        Zastępcza metoda przypisująca godziny zamknięcia "na sztywno" ze zdefiniowanego słownika.
+        Omija odpytywanie API (na prośbę użytkownika), rozwiązując problemy z ułamkami lub dziwnymi strefami.
+        """
         symbol = self.window.input_symbol.text().strip().upper()
-        timeframe = self.window.combo_timeframe.currentText()
-        provider = self.window.combo_provider.currentText()
 
         if not symbol:
             QMessageBox.warning(self.window, "Brak symbolu", "Najpierw wpisz symbol rynkowy, aby pobrać godziny.")
             return
 
-        # 1. Odczyt właściwej tablicy z pamięci podręcznej (Cache)
-        cache_key = f"{symbol}_{timeframe}"
-        active_cache = self.capital_hours_cache if provider == "Capital" else self.ctrader_hours_cache
+        # Słownik z godzinami zamknięcia wpisanymi "na sztywno" 
+        # (Zasada: Jeśli to US30, weź wartość 5, dla DE40 wartość 23, itd.)
+        hardcoded_hours = {
+            "US30": 5, "USTEC": 5, "US500": 5, "US2000": 5,
+            "DE40": 23,
+            "JP225": 15,
+            "F40": 21,
+            "UK100": 0,
+            "STOXX50": 21,
+            "SWI20": 17
+        }
 
-        # 2. Sprawdzenie, czy już kiedyś pobieraliśmy ten rynek w tej sesji
-        if cache_key in active_cache:
-            eod_h, fri_h = active_cache[cache_key]
-            self.window.input_close_hour.setText(str(eod_h))
-            self.window.input_friday_close_hour.setText(str(fri_h))
-            print(f"📦 [CACHE] Wczytano zapisane godziny z pamięci: {cache_key} -> (Dzień: {eod_h}, Piątek: {fri_h})")
-            print(f"📊 Stan tablicy {provider}:", active_cache)
-            return
+        # Jeśli wpisanego symbolu nie ma w słowniku, ustawimy domyślnie 21
+        eod_h = hardcoded_hours.get(symbol, 21)
+        fri_h = eod_h  # Na razie zakładamy, że w piątek rynek zamyka się o tej samej godzinie
 
-        # 3. Jeśli nie ma w pamięci -> Odpytujemy API (tylko jeden proces naraz)
-        if hasattr(self, 'probe_worker') and self.probe_worker.isRunning():
-            return
-
-        connector = self._build_current_connector()
-        if connector is None:
-            QMessageBox.warning(self.window, "Błąd Autoryzacji", f"Uzupełnij klucze dostępu do brokera {provider}, aby pobrać dane.")
-            return
-
-        print(f"🌐 [API] Otwieram połączenie z {provider}, aby pobrać godziny dla {symbol}...")
-        self.window.input_close_hour.setPlaceholderText("⏳ Pobieram...")
-        self.window.input_friday_close_hour.setPlaceholderText("⏳ Pobieram...")
+        # Aktualizacja pól w UI (zakładka "Ustawienia Strategii")
+        self.window.input_close_hour.setText(str(eod_h))
+        self.window.input_friday_close_hour.setText(str(fri_h))
         
-        # Wyłączamy przycisk, aby nikt nie klikał 10 razy naraz
-        if hasattr(self, 'btn_update_hours'):
-            self.btn_update_hours.setEnabled(False)
-            self.btn_update_hours.setText("⏳ Zaktualizuj Godziny Zamknięcia")
-
-        self.probe_worker = CloseHoursProbeWorker(connector, symbol, timeframe)
-
-        def on_detected(eod_h, fri_h):
-            self.window.input_close_hour.setText(str(eod_h))
-            self.window.input_friday_close_hour.setText(str(fri_h))
-            
-            # Zapisujemy nowy wynik do tablicy, aby przy kolejnym kliknięciu/kolejkowaniu nie pytać serwera!
-            active_cache[cache_key] = (eod_h, fri_h)
-            
-            print(f"✅ [API] Sukces! Zapisano do tablicy {cache_key} -> (Dzień: {eod_h}, Piątek: {fri_h})")
-            print(f"📊 Nowy stan tablicy {provider}:", active_cache)
-            
-            if hasattr(self, 'btn_update_hours'):
-                self.btn_update_hours.setEnabled(True)
-                self.btn_update_hours.setText("Zaktualizuj Godziny Zamknięcia")
-
-        def on_failed(err):
-            print(f"❌ [API BŁĄD] Nie udało się pobrać godzin: {err}")
-            QMessageBox.critical(self.window, "Błąd Pobierania", f"Nie udało się pobrać godzin z serwera:\n{err}")
-            
-            self.window.input_close_hour.clear()
-            self.window.input_friday_close_hour.clear()
-            
-            if hasattr(self, 'btn_update_hours'):
-                self.btn_update_hours.setEnabled(True)
-                self.btn_update_hours.setText("Zaktualizuj Godziny Zamknięcia")
-
-        self.probe_worker.hours_detected.connect(on_detected)
-        self.probe_worker.probe_failed.connect(on_failed)
-        self.probe_worker.start()
-
+        print(f"📌 [HARDCODED] Ustawiono na sztywno godziny dla {symbol}: Dzień={eod_h}, Piątek={fri_h}")
     # ==========================================
     # === LOGIKA BACKTESTERA ===
     # ==========================================
