@@ -111,6 +111,10 @@ class SettingsUIHelper:
         # --- USTAWIENIA STRATEGII ---
         form_layout.addRow(create_header("USTAWIENIA STRATEGII"))
 
+        app_instance.window.combo_position_mode = QComboBox()
+        app_instance.window.combo_position_mode.addItems(["Tylko Pierwsze Pozycje", "Tylko Drugie Pozycje"])
+        form_layout.addRow("Tryb działania strategii:", app_instance.window.combo_position_mode)
+
         app_instance.window.combo_timeframe = QComboBox()
         app_instance.window.combo_timeframe.addItems(["5m", "10m", "15m", "30m", "1H", "4H"])
         app_instance.window.combo_timeframe.setCurrentText("1H")
@@ -166,12 +170,37 @@ class SettingsUIHelper:
         form_layout.addRow("Stawka główna (USD):", app_instance.window.input_entry_amount)
         app_instance.window.input_spread = QLineEdit("1.2")
         form_layout.addRow("Średni Spread (punkty):", app_instance.window.input_spread)
+
+        app_instance.lbl_first_trade_percent = QLabel("Dystans pierwszej transakcji (%):")
         app_instance.window.input_first_trade_percent = QLineEdit("5")
-        form_layout.addRow("Dystans pierwszej transakcji (%):", app_instance.window.input_first_trade_percent)
+        form_layout.addRow(app_instance.lbl_first_trade_percent, app_instance.window.input_first_trade_percent)
+
+        second_pos_widget = QWidget()
+        second_pos_layout = QFormLayout(second_pos_widget)
+        second_pos_layout.setContentsMargins(0, 0, 0, 0)
+        second_pos_layout.setSpacing(15)
+        
         app_instance.window.input_second_trade_percent = QLineEdit("0")
         form_layout.addRow("Dystans drugiej transakcji (%):", app_instance.window.input_second_trade_percent)
         app_instance.window.input_second_trade_stake = QLineEdit("0")
         form_layout.addRow("Stawka 2-giej transakcji (% 1-szej):", app_instance.window.input_second_trade_stake)
+
+        form_layout.addRow(second_pos_widget)
+        second_pos_widget.setVisible(False)
+
+        def toggle_position_mode(mode_text):
+            is_second_mode = (mode_text == "Tylko Drugie Pozycje")
+            second_pos_widget.setVisible(is_second_mode)
+            if is_second_mode:
+                app_instance.lbl_first_trade_percent.setText("Wyzwalacz 1-szej pozycji (flaga %):")
+            else:
+                app_instance.lbl_first_trade_percent.setText("Dystans pierwszej transakcji (%):")
+
+            if hasattr(app_instance, 'switch_results_view'):
+                app_instance.switch_results_view(is_second_mode)
+
+        app_instance.window.combo_position_mode.currentTextChanged.connect(toggle_position_mode)
+        
         app_instance.window.input_take_profit = QLineEdit("120")
         form_layout.addRow("Take Profit (%):", app_instance.window.input_take_profit)
         app_instance.window.input_stop_loss = QLineEdit("20")
@@ -231,5 +260,4 @@ class SettingsUIHelper:
         scroll.setWidget(scroll_content)
         layout.addWidget(scroll)
         
-        # Inicjalizacja danych logowania
         app_instance.load_credentials()

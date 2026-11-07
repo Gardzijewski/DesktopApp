@@ -1,20 +1,21 @@
-import sys
 import os
 import json
-from PySide6.QtWidgets import (QApplication, QMainWindow, QFrame, QTabWidget, QMessageBox)
+from PySide6.QtWidgets import (QApplication, QMainWindow, QFrame, QTabWidget, QMessageBox, QStackedWidget)
 from PySide6.QtCore import Qt
 
 # -- Helpery Widoków (Rysowanie interfejsu) --
 from settings_ui import SettingsUIHelper
 from backtester_ui import BacktesterUIHelper
+from second_backtester_ui import SecondBacktesterUIHelper
 from comparer_ui import ComparerUIHelper
 from optimizer_ui import OptimizerUIHelper
 from queue_ui import QueueUI
 
 # -- Wątki Zewnętrzne i Logika (Obliczenia w tle) --
 from settings_parser import get_settings
-from data_fetcher import CapitalConnector, CTraderConnector, OAuthWorker,CloseHoursProbeWorker
+from data_fetcher import CapitalConnector, CTraderConnector, OAuthWorker
 from backtester_worker import BacktestWorker
+from second_backtester_worker import SecondBacktestWorker
 from optimizer import OptimizerWorker
 from queue_worker import QueueWorker
 from queue_results_ui import QueueResultsUI
@@ -23,7 +24,7 @@ from queue_results_ui import QueueResultsUI
 class BacktesterApp:
     def __init__(self):
         self.window = QMainWindow()
-        self.window.setWindowTitle("Autorski Backtester - Python Edition 24.10.2026")
+        self.window.setWindowTitle("Autorski Backtester - Python Edition 07.11.2026")
         self.window.resize(1200, 800)
 
         self.tabs = QTabWidget()
@@ -35,14 +36,19 @@ class BacktesterApp:
 
         # Główne panele 
         self.main_left_panel = QFrame()
-        self.main_center_panel = QFrame()
+        self.results_stack = QStackedWidget()
+        self.normal_center_panel = QFrame()
+        self.second_center_panel = QFrame()
+        self.results_stack.addWidget(self.normal_center_panel)
+        self.results_stack.addWidget(self.second_center_panel)
+        
         self.main_right_panel = QFrame()
         self.main_opt_panel = QFrame() 
         self.queue_panel = QueueUI()
         self.queue_results_panel = QueueResultsUI(self)
 
         self.tabs.addTab(self.main_left_panel, "⚙️ Ustawienia Strategii")
-        self.tabs.addTab(self.main_center_panel, "📊 Wyniki Bota")
+        self.tabs.addTab(self.results_stack, "📊 Wyniki Bota")
         self.tabs.addTab(self.main_right_panel, "🔍 Porównywarka TV")
         self.tabs.addTab(self.main_opt_panel, "🤖 Optymalizator AI")
         self.tabs.addTab(self.queue_panel, "⏳ Kolejkowanie")
@@ -50,15 +56,21 @@ class BacktesterApp:
 
         self.connector = None
 
+        # Konfiguracja obu widoków wyników (Normalne oraz Drugie Pozycje)
+        self.summary_table, self.window.tableWidget, self.btn_show_dd = BacktesterUIHelper.setup_tables(
+            self.normal_center_panel, self.window, self._trigger_equity_chart
+        )
+        self.second_summary_table, self.window.second_tableWidget, self.btn_show_dd_second = SecondBacktesterUIHelper.setup_tables(
+            self.second_center_panel, self.window, self._trigger_second_equity_chart
+        )
+
         SettingsUIHelper.setup_left_panel(self.main_left_panel, self)
-        self.summary_table, self.window.tableWidget, self.btn_show_dd = BacktesterUIHelper.setup_tables(self.main_center_panel, self.window, self._trigger_equity_chart)
         ComparerUIHelper.setup_ui(self.main_right_panel, self)
         OptimizerUIHelper.setup_ui(self.main_opt_panel, self)
 
         self.window.btn_start.clicked.connect(self.run_backtest)
         self.queue_panel.btn_start_queue.clicked.connect(self.start_queue_process)
 
-       
         # Inicjalizacja tablic buforujących godziny zamknięcia
         self.capital_hours_cache = {}
         self.ctrader_hours_cache = {}
@@ -66,6 +78,10 @@ class BacktesterApp:
         # Inicjalizacja tablic buforujących listy rynków
         self.capital_symbols_cache = []
         self.ctrader_symbols_cache = []
+
+    def switch_results_view(self, is_second_mode: bool):
+        """Przełącza widok w zakładce Wyniki Bota pomiędzy pierwszymi a drugimi pozycjami."""
+        self.results_stack.setCurrentIndex(1 if is_second_mode else 0)
         
     
     # ==========================================
@@ -195,13 +211,19 @@ class BacktesterApp:
         
         print(f"📌 [HARDCODED] Ustawiono na sztywno godziny dla {symbol}: Dzień={eod_h}, Piątek={fri_h}")
     # ==========================================
-    # === LOGIKA BACKTESTERA ===
+    # === LOGIKA BACKTESTERA (NORMALNY + DRUGIE POZYCJE) ===
     # ==========================================
     def _trigger_equity_chart(self):
         if not hasattr(self, 'silnik') or not self.silnik.trade_history:
-            QMessageBox.warning(self.window, "Błąd", "Najpierw uruchom backtest, aby wygenerować dane!")
+            QMessageBox.warning(self.window, "Błąd", "Najpierw uruchom backtest (Normalny), aby wygenerować dane!")
             return
         BacktesterUIHelper.show_equity_chart(self.silnik, self.window.input_initial_capital.text())
+
+    def _trigger_second_equity_chart(self):
+        if not hasattr(self, 'second_silnik') or not self.second_silnik.trade_history:
+            QMessageBox.warning(self.window, "Błąd", "Najpierw uruchom backtest (Tylko Drugie Pozycje), aby wygenerować dane!")
+            return
+        SecondBacktesterUIHelper.show_equity_chart(self.second_silnik, self.window.input_initial_capital.text())
 
     def run_backtest(self):
         provider = self.window.combo_provider.currentText()
@@ -233,24 +255,41 @@ class BacktesterApp:
             QMessageBox.critical(self.window, "Błąd", "Wypełnij poprawnie wszystkie pola liczbowe!")
             return
 
+        is_second_mode = (settings.get("position_mode") == "second")
+        self.switch_results_view(is_second_mode)
         self.tabs.setCurrentIndex(1)
-        self.window.tableWidget.setRowCount(0)
-        self.summary_table.setRowCount(0)
-        
+
         self.window.btn_start.setText("⏳ Trwa analizowanie rynku...")
         self.window.btn_start.setEnabled(False)
 
-        self.bt_worker = BacktestWorker(
-            connector=self.connector,
-            symbol=settings['symbol'], 
-            timeframe=settings['timeframe'], 
-            days_back=settings['days_back'],
-            settings=settings
-        )
+        if is_second_mode:
+            self.window.second_tableWidget.setRowCount(0)
+            self.second_summary_table.setRowCount(0)
 
-        self.bt_worker.finished.connect(self._on_backtest_finished)
-        self.bt_worker.error.connect(self._on_backtest_error)
-        self.bt_worker.start()
+            self.bt_worker = SecondBacktestWorker(
+                connector=self.connector,
+                symbol=settings['symbol'],
+                timeframe=settings['timeframe'],
+                days_back=settings['days_back'],
+                settings=settings
+            )
+            self.bt_worker.finished.connect(self._on_second_backtest_finished)
+            self.bt_worker.error.connect(self._on_backtest_error)
+            self.bt_worker.start()
+        else:
+            self.window.tableWidget.setRowCount(0)
+            self.summary_table.setRowCount(0)
+
+            self.bt_worker = BacktestWorker(
+                connector=self.connector,
+                symbol=settings['symbol'], 
+                timeframe=settings['timeframe'], 
+                days_back=settings['days_back'],
+                settings=settings
+            )
+            self.bt_worker.finished.connect(self._on_backtest_finished)
+            self.bt_worker.error.connect(self._on_backtest_error)
+            self.bt_worker.start()
 
     def _on_backtest_finished(self, silnik, execution_time):
         self.window.btn_start.setText("🚀 START BACKTESTU")
@@ -259,6 +298,14 @@ class BacktesterApp:
         init_cap_str = self.window.input_initial_capital.text()
         BacktesterUIHelper.populate_table(self.window.tableWidget, silnik.trade_history[::-1])
         BacktesterUIHelper.populate_summary(self.summary_table, silnik, execution_time, init_cap_str)
+
+    def _on_second_backtest_finished(self, silnik, execution_time):
+        self.window.btn_start.setText("🚀 START BACKTESTU")
+        self.window.btn_start.setEnabled(True)
+        self.second_silnik = silnik
+        init_cap_str = self.window.input_initial_capital.text()
+        SecondBacktesterUIHelper.populate_table(self.window.second_tableWidget, silnik.trade_history[::-1])
+        SecondBacktesterUIHelper.populate_summary(self.second_summary_table, silnik, execution_time, init_cap_str)
 
     def _on_backtest_error(self, err_msg):
         self.window.btn_start.setText("🚀 START BACKTESTU")
