@@ -181,12 +181,16 @@ class SettingsUIHelper:
         second_pos_layout.setSpacing(15)
         
         app_instance.window.input_second_trade_percent = QLineEdit("0")
-        form_layout.addRow("Dystans drugiej transakcji (%):", app_instance.window.input_second_trade_percent)
+        second_pos_layout.addRow("Dystans drugiej transakcji (%):", app_instance.window.input_second_trade_percent)
+
         app_instance.window.input_second_trade_stake = QLineEdit("0")
-        form_layout.addRow("Stawka 2-giej transakcji (% 1-szej):", app_instance.window.input_second_trade_stake)
+        second_pos_layout.addRow("Stawka 2-giej transakcji (% 1-szej):", app_instance.window.input_second_trade_stake)
 
         form_layout.addRow(second_pos_widget)
-        second_pos_widget.setVisible(False)
+
+        initial_mode = app_instance.window.combo_position_mode.currentText()
+        is_init_second_mode = (initial_mode == "Tylko Drugie Pozycje")
+        second_pos_widget.setVisible(is_init_second_mode)
 
         def toggle_position_mode(mode_text):
             is_second_mode = (mode_text == "Tylko Drugie Pozycje")

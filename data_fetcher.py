@@ -21,6 +21,7 @@ from ctrader_open_api.messages.OpenApiMessages_pb2 import (
     ProtoOAGetAccountListByAccessTokenReq, ProtoOAGetAccountListByAccessTokenRes
 )
 import pytz
+import numpy as np
 
 # Mapowanie Bar Magnifier zgodnie z dokumentacją TradingView
 MAGNIFIER_MAP = {
@@ -131,12 +132,45 @@ class BaseInterface(ABC):
 
 
 class CapitalConnector(BaseInterface):
+    _cached_headers = None
+    _cached_creds = None
+    _cached_time = None
     def __init__(self, api_key=None, password=None, email=None):
         self.api_key = api_key
         self.email = email
         self.password = password
         self.base_url = "https://api-capital.backend-capital.com"
 
+    def _get_auth_headers(self, force_refresh: bool = False) -> dict:
+        """Pobiera token sesji CST/X-SECURITY-TOKEN tylko raz i reużywa go przez 8 minut."""
+        creds = (self.api_key, self.email, self.password)
+        now = datetime.now()
+
+        if (not force_refresh
+                and CapitalConnector._cached_headers is not None
+                and CapitalConnector._cached_creds == creds
+                and CapitalConnector._cached_time is not None
+                and (now - CapitalConnector._cached_time).total_seconds() < 480):
+            return CapitalConnector._cached_headers
+
+        login_url = self.base_url + "/api/v1/session"
+        login_headers = {"X-CAP-API-KEY": self.api_key}
+        login_data = {"identifier": self.email, "password": self.password}
+
+        login_response = requests.post(login_url, headers=login_headers, json=login_data)
+        if login_response.status_code != 200:
+            print("❌ Błąd logowania:", login_response.text)
+            raise ValueError(f"Odmowa dostępu do Capital.com ({login_response.text}).\nSprawdź dane lub odczekaj chwilę.")
+
+        headers = {
+            "CST": login_response.headers.get('CST'),
+            "X-SECURITY-TOKEN": login_response.headers.get('X-SECURITY-TOKEN')
+        }
+        CapitalConnector._cached_headers = headers
+        CapitalConnector._cached_creds = creds
+        CapitalConnector._cached_time = now
+        return headers
+    
     def get_data_dir(self):
         """Tworzy ukryty folder dla danych świecowych CSV."""
         if os.name == 'nt':
@@ -196,24 +230,8 @@ class CapitalConnector(BaseInterface):
                     print(f"⚠️ Bufor ({timeframe}) zdezaktualizowany. Dociągam ~{missing_candles} świeczek.")
                     candles_to_fetch = missing_candles
 
-        login_url = self.base_url + "/api/v1/session"
-        login_headers = {"X-CAP-API-KEY": self.api_key}
-        login_data = {"identifier": self.email, "password": self.password}
-
-        login_response = requests.post(login_url, headers=login_headers, json=login_data)
-        
-        if login_response.status_code != 200:
-            print("❌ Błąd logowania:", login_response.text)
-            raise ValueError("Odmowa dostępu do Capital.com.\nSprawdź poprawność adresu Email, Hasła i Klucza API.")
-
-        cst = login_response.headers.get('CST')
-        x_sec = login_response.headers.get('X-SECURITY-TOKEN')
-        
+        prices_headers = self._get_auth_headers()
         prices_url = f"{self.base_url}/api/v1/prices/{symbol}"
-        prices_headers = {
-            "CST": cst,
-            "X-SECURITY-TOKEN": x_sec
-        }
 
         all_candles = []
         point_in_time = None
@@ -228,8 +246,13 @@ class CapitalConnector(BaseInterface):
             
             if point_in_time:
                 params["to"] = point_in_time
+            
             response = requests.get(prices_url, headers=prices_headers, params=params)
-                    
+
+            if response.status_code == 401:
+                prices_headers = self._get_auth_headers(force_refresh=True)
+                response = requests.get(prices_url, headers=prices_headers, params=params)
+            
             if response.status_code != 200:
                 print(f"⚠️ Koniec dostępnej historii API dla {timeframe}:", response.text)
                 break
@@ -303,32 +326,18 @@ class CapitalConnector(BaseInterface):
     def get_all_symbols(self) -> list:
         """Pobiera listę głównych instrumentów z Capital.com za pomocą zapytań o popularne frazy."""
         print("🔄 [Capital] Rozpoczynam pobieranie głównych instrumentów (J225, US100, DE40 itp.)...")
-        login_url = self.base_url + "/api/v1/session"
-        login_headers = {"X-CAP-API-KEY": self.api_key}
-        login_data = {"identifier": self.email, "password": self.password}
-        
         try:
-            login_response = requests.post(login_url, headers=login_headers, json=login_data)
-            if login_response.status_code != 200:
-                print(f"❌ [Capital Debug] Błąd autoryzacji: {login_response.text}")
-                return []
-                
-            headers = {
-                "CST": login_response.headers.get('CST'),
-                "X-SECURITY-TOKEN": login_response.headers.get('X-SECURITY-TOKEN')
-            }
-            
+            # 2. Tutaj również używamy naszego wspólnego cache'u sesji zamiast nowego logowania!
+            headers = self._get_auth_headers()
             all_symbols = set()
-            
-            # Zapytania wyłapujące główne instrumenty.
-            # API wyszuka te frazy zarówno w nazwach jak i w kodach (np. "US" wyłapie US100, US500, US30).
-            # "225" wyłapie J225/JP225, "40" wyłapie DE40/UK40.
             search_phrases = ["US", "DE", "UK", "EU", "HK", "AU", "FR", "225", "50", "40", "100", "500"]
-            
             market_url = f"{self.base_url}/api/v1/markets"
             
             for phrase in search_phrases:
                 res = requests.get(market_url, headers=headers, params={"searchTerm": phrase})
+                if res.status_code == 401:
+                    headers = self._get_auth_headers(force_refresh=True)
+                    res = requests.get(market_url, headers=headers, params={"searchTerm": phrase})
                 if res.status_code == 200:
                     data = res.json()
                     for market in data.get("markets", []):
@@ -346,26 +355,17 @@ class CapitalConnector(BaseInterface):
     
     def probe_close_hours(self, symbol: str, timeframe: str) -> tuple[int, int]:
         """Pobiera oficjalne godziny sesji bezpośrednio z metadanych rynku Capital.com."""
-        
-
-        # Czysty symbol wpisany przez użytkownika
         api_symbol = symbol.strip().upper()
 
-        login_url = self.base_url + "/api/v1/session"
-        login_headers = {"X-CAP-API-KEY": self.api_key}
-        login_data = {"identifier": self.email, "password": self.password}
-        login_response = requests.post(login_url, headers=login_headers, json=login_data)
-        if login_response.status_code != 200:
-            raise ValueError("Błąd autoryzacji Capital.com przy pobieraniu godzin.")
-
-        headers = {
-            "CST": login_response.headers.get('CST'),
-            "X-SECURITY-TOKEN": login_response.headers.get('X-SECURITY-TOKEN')
-        }
+        # 3. I tutaj także korzystamy z cache'u sesji:
+        headers = self._get_auth_headers()
 
         # Krok 1: Próba pobrania bezpośrednio
         market_url = f"{self.base_url}/api/v1/markets/{api_symbol}"
         response = requests.get(market_url, headers=headers)
+        if response.status_code == 401:
+            headers = self._get_auth_headers(force_refresh=True)
+            response = requests.get(market_url, headers=headers)
 
         # Krok 2: Jeśli to np. HK50 (a w Capitalu nazywa się HSI), używamy wyszukiwarki
         if response.status_code != 200:
@@ -382,13 +382,10 @@ class CapitalConnector(BaseInterface):
             raise ValueError(f"Nie znaleziono danych rynku dla '{symbol}'.")
 
         instrument_data = response.json().get("instrument", {})
-        print("Dane: " + str(instrument_data))
         opening_hours = instrument_data.get("openingHours", {})
-        print("Godziny" + str(opening_hours))
         if not opening_hours:
             raise ValueError(f"Broker nie zwrócił tabeli openingHours dla '{symbol}'.")
 
-        # Parsing strefy i interwałów
         zone_str = opening_hours.get("zone", "UTC") or "UTC"
         try:
             market_tz = pytz.timezone(zone_str)
@@ -407,7 +404,6 @@ class CapitalConnector(BaseInterface):
 
         def parse_day_close(day_intervals: list, is_friday: bool) -> int:
             if not day_intervals: return 20 if is_friday else 0
-            # Sprawdzamy końcówkę ostatniej sesji danego dnia
             eh, em = slot_end_to_utc_hour(day_intervals[-1])
             if eh == 0 and em == 0: return 0
             return eh if em > 0 else (eh - 1 if eh > 0 else 0)
@@ -416,8 +412,6 @@ class CapitalConnector(BaseInterface):
         fri_slots = opening_hours.get("fri") or []
 
         return parse_day_close(wd_slots, is_friday=False), parse_day_close(fri_slots, is_friday=True)
-
-
 
 
 class CTraderConnector(BaseInterface):

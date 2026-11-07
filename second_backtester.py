@@ -1,4 +1,5 @@
 import pandas as pd
+import numpy as np
 
 class SecondBacktester:
     def __init__(self, df_candles, settings: dict):
@@ -118,8 +119,8 @@ class SecondBacktester:
         self.entry_channel_date = None
 
     def backtest(self):
-        self.df['Channel_Top'] = None
-        self.df['Channel_Bottom'] = None
+        self.df['Channel_Top'] = np.nan
+        self.df['Channel_Bottom'] = np.nan
 
         is_filtered = (self.df.index.hour == self.start_hour) & (self.df.index.minute == self.start_minute)
 
