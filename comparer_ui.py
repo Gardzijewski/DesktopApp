@@ -97,19 +97,32 @@ class ComparerUIHelper:
             QMessageBox.warning(app.window, "Błąd", "Najpierw załącz plik CSV z TradingView!")
             return
             
-        if not hasattr(app, 'silnik') or not app.silnik.trade_history:
-            QMessageBox.warning(app.window, "Błąd", "Najpierw odpal backtest bota (START), żeby mieć z czym porównać!")
-            return
+        is_second_mode = (app.window.combo_position_mode.currentText() == "Tylko Drugie Pozycje")
+        
+        if is_second_mode:
+            if not hasattr(app, 'second_silnik') or not app.second_silnik.trade_history:
+                QMessageBox.warning(app.window, "Błąd", "Najpierw odpal backtest bota w trybie Drugich Pozycji (START), żeby mieć z czym porównać!")
+                return
+            target_history = app.second_silnik.trade_history
+        else:
+            if not hasattr(app, 'silnik') or not app.silnik.trade_history:
+                QMessageBox.warning(app.window, "Błąd", "Najpierw odpal backtest bota w trybie Pierwszych Pozycji (START), żeby mieć z czym porównać!")
+                return
+            target_history = app.silnik.trade_history
             
         try:
             comparer = Comparer()
-            zgodnosc_pct, odd_trades = comparer.Compare(app.silnik.trade_history, app.tv_file_path)
+            
+            if is_second_mode:
+                zgodnosc_pct, odd_trades = comparer.SecondCompare(target_history, app.tv_file_path)
+            else:
+                zgodnosc_pct, odd_trades = comparer.Compare(target_history, app.tv_file_path)
             
             app.last_odd_trades = odd_trades
             app.btn_export_excel.setVisible(len(odd_trades) > 0)
             
             app.compare_stats_table.setRowCount(2)
-            app.compare_stats_table.setItem(0, 0, QTableWidgetItem("Zgodność (%)"))
+            app.compare_stats_table.setItem(0, 0, QTableWidgetItem(f"Zgodność (%) - {'Drugie Pozycje' if is_second_mode else 'Pierwsze Pozycje'}"))
             item_pct = QTableWidgetItem(f"{zgodnosc_pct:.2f} %")
             item_pct.setTextAlignment(Qt.AlignCenter)
             item_pct.setForeground(Qt.green if zgodnosc_pct == 100 else Qt.red)

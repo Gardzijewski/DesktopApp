@@ -1,4 +1,5 @@
 import pandas as pd
+from datetime import datetime
 
 class Comparer:
     def __init__(self):
@@ -6,7 +7,13 @@ class Comparer:
 
     def Compare(self, trade_history, tradingview_file_name):
         tradingview = self.PrepareFile(tradingview_file_name)
-        trades_quantity = len(tradingview)
+        return self._run_comparison_logic(trade_history, tradingview)
+
+    def SecondCompare(self, trade_history, tradingview_file_name):
+        tradingview = self.PrepareSecondFile(tradingview_file_name)
+        return self._run_comparison_logic(trade_history, tradingview)
+
+    def _run_comparison_logic(self, trade_history, tradingview):
         matched_trades = 0
         odd_trades_list = []
         used_bot_ids = set()
@@ -20,9 +27,8 @@ class Comparer:
             tv_date_str = str(tv_trade["Data i godzina"]).strip()
             tv_day = tv_date_str.split(" ")[0] if " " in tv_date_str else tv_date_str
             tv_signal = str(tv_trade.get("Sygnał", "")).strip()
-            tv_type = str(tv_trade.get("Typ", "")).strip()
             
-            is_tv_open = "główne" in tv_signal.lower()
+            is_tv_open = "główne" in tv_signal.lower() or "drugi" in tv_signal.lower() or "druga" in tv_signal.lower() or "otwarcie" in tv_signal.lower()
             is_tv_close = "zamknij" in tv_signal.lower() or "zamknięcie" in tv_signal.lower()
             
             for py_index, py_trade in enumerate(trade_history):
@@ -35,9 +41,9 @@ class Comparer:
                 
                 is_exact_time = (py_date_str == tv_date_str)
                 is_same_day = (py_day == tv_day)
-                is_same_signal = (py_signal == tv_signal)
                 
-                is_bot_open = "główne" in py_signal.lower()
+                # Uelastycznienie dopasowania nazwy sygnału, żeby łapało "Drugie Kupno" vs to co wypluje TV
+                is_bot_open = "główne" in py_signal.lower() or "drugi" in py_signal.lower() or "druga" in py_signal.lower()
                 is_bot_close = "zamknij" in py_signal.lower() or "zamknięcie" in py_signal.lower()
                 
                 is_same_action = (is_tv_open and is_bot_open) or (is_tv_close and is_bot_close)
@@ -53,15 +59,12 @@ class Comparer:
 
                 current_match_score = -1
 
-                if is_exact_time and is_same_signal and price_match:
+                if is_exact_time and is_same_action and price_match:
                     found_exact_match = True
                     best_match_py_trade = py_trade
                     best_match_py_index = py_index
                     break 
                 
-                elif is_same_day and is_same_signal:
-                    current_match_score = 2
-                    
                 elif is_same_day and is_same_action:
                     current_match_score = 1
                 
@@ -101,6 +104,7 @@ class Comparer:
                     "tv": dummy_tv,
                     "bot": py_trade
                 })
+                
         total_unique = len(tradingview) + len(trade_history) - matched_trades
         whole_percentage = (matched_trades / total_unique) * 100 if total_unique > 0 else 0
         
@@ -144,5 +148,47 @@ class Comparer:
         
         df = df.sort_values(by=["Data i godzina", "Typ"], ascending=[False, False])
         df = df.reset_index(drop=True)
-        
         return df
+
+    def PrepareSecondFile(self, file_name):
+        """
+        Wczytuje CSV z TV i sprytnie odrzuca pierwsze pozycje.
+        Szuka pierwszej transakcji otwarcia w danym dniu i ją wyrzuca (Główne Kupno/Sprzedaż).
+        Zostawia kolejne transakcje tego samego dnia (Drugie) oraz ich powiązane wyjścia.
+        """
+        df = self.PrepareFile(file_name)
+        if df.empty:
+            return df
+            
+        df['Date_Obj'] = pd.to_datetime(df['Data i godzina'])
+        df['Day'] = df['Date_Obj'].dt.date
+        
+        # Słownik do śledzenia ID transakcji z TV, które zidentyfikowaliśmy jako "Główne"
+        main_trade_ids = set()
+        
+        # Iterujemy po dniach i dla każdego dnia znajdujemy najwcześniejsze otwarcie
+        for day in df['Day'].unique():
+            day_trades = df[df['Day'] == day].sort_values(by="Date_Obj", ascending=True)
+            
+            first_open_found = False
+            for idx, row in day_trades.iterrows():
+                signal_lower = str(row['Sygnał']).lower()
+                
+                # Warunek na "Otwarcie" z TV (zwykle w TV to np. "Główne Kupno", ale jeśli nie ma nazwy, szukamy otwarcia)
+                if not ("zamknij" in signal_lower or "zamknięcie" in signal_lower):
+                    if not first_open_found:
+                        main_trade_ids.add(row['Numer transakcji'])
+                        first_open_found = True
+                    else:
+                        # Każde kolejne otwarcie w tym samym dniu to dla nas Druga Pozycja
+                        pass
+        
+        # Filtrujemy oryginalny DataFrame: zostawiamy tylko te wiersze, 
+        # których "Numer transakcji" NIE znajduje się na liście głównych (odrzuconych) ID
+        filtered_df = df[~df['Numer transakcji'].isin(main_trade_ids)].copy()
+        
+        # Sprzątamy
+        filtered_df.drop(columns=['Date_Obj', 'Day'], inplace=True)
+        filtered_df = filtered_df.reset_index(drop=True)
+        
+        return filtered_df
