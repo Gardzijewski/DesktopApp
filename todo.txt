@@ -1,13 +1,5 @@
-(zrobione) - ic trading
-- rozjazd w porownywarce
-(zrobione) - przerzucic dane transakcje(trening/nowe) oraz stosunek procentowych/ zamienic na tabele w przyrzadzie
-(zrobione) - jakos inaczej rozwiazac wybor
-(zrobione) - procentowosc bez uczenia
-(zrobione) - stosunek takeprofit/stoploss(zielony/czerwony) i podac tp/sl
-(zrobione) - odpala dwa razy: raz sie uczy, drugi raz odpala dane ewentualnie na koniec przepuscic przez caly okres
-(zrobione) - trzeba dodac maksymalny spadek kapitalu poczatkowego zamiast weryfikacji na nowych danych w procentach
-(zrobione) - zmienic wykres na jeden pokazujacy aktualny kapital
-(zrobione) - trzeba dodac kapital poczatkowy
-(zrobione) - dodac do tabeli poczatkowy i koncowy kapital
-
-(zrobione) - kapital poczatkowy | maksymalne obsuniecie w procentach od kapitalu poczatkowego | sredni zysk na transakcje | winrate | stosunek takeprofit/stoploss | kapital koncowy | kopiowanie parametrow
+- zamykanie na koniec dnia
+- zwiekszyc procent wygranych
+- kolejkowanie
+- powiedziec o 10 minutowkach na capitalu oraz o problemie z eod
+- przywrocic zaciaganie eod z rynku
