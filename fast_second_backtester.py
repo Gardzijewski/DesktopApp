@@ -215,15 +215,15 @@ def faster_second_loop(
             channel_height = channel_top - channel_bot
             if min_candle_height <= channel_height <= max_candle_height:
                 buyEntry = channel_top + channel_height * entry_height
-                sellEntry = channel_bottom - channel_height * entry_height
+                sellEntry = channel_bot - channel_height * entry_height
 
                 mainBuyTP = channel_top + channel_height * tp
-                mainBuySL = channel_bottom - channel_height * sl
-                mainSellTP = channel_bottom - channel_height * tp
+                mainBuySL = channel_bot - channel_height * sl
+                mainSellTP = channel_bot - channel_height * tp
                 mainSellSL = channel_top + channel_height * sl
 
                 secondBuyEntry = channel_top - channel_height * second_trade_procent
-                secondSellEntry = channel_bottom + channel_height * second_trade_procent
+                secondSellEntry = channel_bot + channel_height * second_trade_procent
 
                 if high_price >= buyEntry and low_price <= sellEntry:
                     current_bar_is_shredder = True

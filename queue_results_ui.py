@@ -263,6 +263,10 @@ class QueueResultsUI(QWidget):
             btn_copy = QPushButton("Kopiuj")
             btn_copy.setObjectName("btnCopy")
             btn_copy.setCursor(Qt.PointingHandCursor)
+            btn_copy.setStyleSheet("""
+                QPushButton { background-color: #2962ff; color: white; border-radius: 4px; padding: 4px 8px; font-weight: bold; }
+                QPushButton:hover { background-color: #1e4bd8; }
+            """)
             btn_copy.clicked.connect(
                 lambda checked=False, p=res['params'], c=combo_name: OptimizerUIHelper.apply_optimized_settings(self.app, p, c)
             )

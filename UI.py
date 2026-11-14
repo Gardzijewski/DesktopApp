@@ -24,7 +24,7 @@ from queue_results_ui import QueueResultsUI
 class BacktesterApp:
     def __init__(self):
         self.window = QMainWindow()
-        self.window.setWindowTitle("Autorski Backtester - Python Edition 07.11.2026")
+        self.window.setWindowTitle("Autorski Backtester - Python Edition 14.11.2026")
         self.window.resize(1200, 800)
 
         self.tabs = QTabWidget()

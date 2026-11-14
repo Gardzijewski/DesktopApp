@@ -164,7 +164,8 @@ class StrategyOptimizer:
             tester = FastSecondBacktester(self.df_candles, current_settings) if self.is_second_mode else FastBacktester(self.df_candles, current_settings)
             tester.backtest()
             win_rate, net_profit, total_trades, max_drawdown = tester.get_results()
-        except Exception:
+        except Exception as e:
+            print(f"❌ [OPTIMIZER ERROR]: {e}")
             return -999999.0
 
         if total_trades < self.min_trades:
