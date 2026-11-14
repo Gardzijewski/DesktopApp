@@ -394,7 +394,8 @@ class Backtester:
             max_streak = max(self.lose_dictionary.keys())
             for i in range(1, max_streak + 1):
                 count = self.lose_dictionary.get(i, 0)
-                stats[f"Serie po {i} straty"] = count
+                if count > 0:
+                  stats[f"Serie po {i} straty"] = count
         else:
             stats["Serie po 1 straty"] = 0
 

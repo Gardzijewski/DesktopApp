@@ -33,15 +33,27 @@ class OptimizerUIHelper:
         top_layout.addLayout(form_layout)
         top_layout.addStretch()
         layout.addLayout(top_layout)
+
+        # Baner pokazujący aktywny tryb (Pierwsze vs Drugie pozycje)
+        app.opt_mode_banner = QLabel("🔵 AKTYWNY TRYB OPTYMALIZACJI: TYLKO PIERWSZE POZYCJE")
+        app.opt_mode_banner.setStyleSheet(
+            "background-color: #1e293b; color: #60a5fa; padding: 10px 14px; "
+            "border-radius: 6px; font-weight: bold; border: 1px solid #3b82f6;"
+        )
+        layout.addWidget(app.opt_mode_banner)
         
         lbl = QLabel("Wybierz parametry do optymalizacji (Min / Max / Krok):")
         lbl.setObjectName("sectionHeader")
         layout.addWidget(lbl)
         
         app.opt_ui_elements = {}
+        app.opt_row_widgets = {}
         
         def add_opt_row(label, param_key, def_min, def_max, def_step):
-            row_layout = QHBoxLayout()
+            row_widget = QWidget()
+            row_layout = QHBoxLayout(row_widget)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+
             chk = QCheckBox(label)
             inp_min = QLineEdit(def_min)
             inp_max = QLineEdit(def_max)
@@ -60,8 +72,9 @@ class OptimizerUIHelper:
             row_layout.addWidget(inp_step)
             row_layout.addStretch()
             
-            layout.addLayout(row_layout)
+            layout.addWidget(row_widget)
             app.opt_ui_elements[param_key] = (chk, inp_min, inp_max, inp_step)
+            app.opt_row_widgets[param_key] = row_widget
         
         add_opt_row("Godzina startu", "start_hour", "8", "12", "1")
         add_opt_row("Minuta startu", "start_minute", "0", "45", "5")
@@ -81,6 +94,7 @@ class OptimizerUIHelper:
         add_opt_row("Mnożnik po 3 stratach", "multiplier_3", "1", "4", "1")
         add_opt_row("Mnożnik po 4 stratach", "multiplier_4", "1", "4", "1")
         add_opt_row("Mnożnik po 5 stratach", "multiplier_5", "1", "4", "1")
+        add_opt_row("Mnożnik po 6 stratach", "multiplier_6", "1", "4", "1")
 
         layout.addStretch() 
         scroll.setWidget(scroll_content)
@@ -198,12 +212,56 @@ class OptimizerUIHelper:
         QMessageBox.information(app.window, "Sukces!", "Optymalizacja zakończona! Koniecznie porównaj Zysk z Treningu z Zyskiem OOS.")
 
     @staticmethod
-    def apply_optimized_settings(app, params):
-        # 1. Dokładne mapowanie pól z settings_ui.py
+    def sync_position_mode(app, is_second_mode: bool):
+        """Dostosowuje wygląd i widoczność parametrów Optymalizatora AI do wybranego trybu."""
+        if hasattr(app, 'opt_mode_banner'):
+            if is_second_mode:
+                app.opt_mode_banner.setText("🟣 AKTYWNY TRYB OPTYMALIZACJI: TYLKO DRUGIE POZYCJE (DOKŁADKI)")
+                app.opt_mode_banner.setStyleSheet(
+                    "background-color: #2e1065; color: #e9d5ff; padding: 10px 14px; "
+                    "border-radius: 6px; font-weight: bold; border: 1px solid #9333ea;"
+                )
+            else:
+                app.opt_mode_banner.setText("🔵 AKTYWNY TRYB OPTYMALIZACJI: TYLKO PIERWSZE POZYCJE")
+                app.opt_mode_banner.setStyleSheet(
+                    "background-color: #1e293b; color: #60a5fa; padding: 10px 14px; "
+                    "border-radius: 6px; font-weight: bold; border: 1px solid #3b82f6;"
+                )
+
+        if hasattr(app, 'opt_ui_elements') and "first_trade_percent" in app.opt_ui_elements:
+            chk_first = app.opt_ui_elements["first_trade_percent"][0]
+            chk_first.setText(
+                "Wyzwalacz 1-szej poz. (flaga %)" if is_second_mode else "Dystans 1-szej poz. (%)"
+            )
+
+        if hasattr(app, 'opt_row_widgets'):
+            for second_key in ("second_trade_percent", "second_trade_stake"):
+                if second_key in app.opt_row_widgets:
+                    app.opt_row_widgets[second_key].setVisible(is_second_mode)
+                if not is_second_mode and hasattr(app, 'opt_ui_elements') and second_key in app.opt_ui_elements:
+                    # Odznaczamy ukryte pola, żeby nie weszły przypadkiem do optymalizacji 1. pozycji
+                    app.opt_ui_elements[second_key][0].setChecked(False)
+
+    @staticmethod
+    def apply_optimized_settings(app, params, combo_name=""):
+        # 0. Rozpoznanie i przełączenie trybu (Pierwsze vs Drugie Pozycje) PRZED wklejeniem wartości
+        target_mode = params.get("position_mode")
+        if not target_mode and combo_name:
+            if "[2. POZ]" in combo_name or "DRUGIE" in combo_name.upper():
+                target_mode = "second"
+            elif "[1. POZ]" in combo_name or "PIERWSZE" in combo_name.upper():
+                target_mode = "normal"
+
+        if target_mode == "second":
+            app.window.combo_position_mode.setCurrentText("Tylko Drugie Pozycje")
+        elif target_mode == "normal":
+            app.window.combo_position_mode.setCurrentText("Tylko Pierwsze Pozycje")
+
+        # 1. Dokładne mapowanie pól tekstowych z settings_ui.py
         mapping = {
             "start_hour": app.window.input_start_hour,
             "start_minute": app.window.input_start_minute,
-            "symbol": app.window.input_symbol,  # <--- TICKER DODANY!
+            "symbol": app.window.input_symbol,
             "channel_duration": app.window.input_channel_duration,
             "min_candle_height": app.window.input_min_candle_height,
             "max_candle_height": app.window.input_max_candle_height,
@@ -219,21 +277,28 @@ class OptimizerUIHelper:
             "multiplier_3": app.window.input_multiplier_3,
             "multiplier_4": app.window.input_multiplier_4,
             "multiplier_5": app.window.input_multiplier_5,
+            "multiplier_6": app.window.input_multiplier_6,
+        }
+
+        chk_mapping = {
+            "use_body": app.window.chk_use_body,
+            "allow_jump": app.window.chk_allow_jump,
+            "close_eod": app.window.chk_close_eod,
+            "use_days_limit": app.window.chk_limit_period,
+            "close_friday": app.window.chk_close_friday,
         }
 
         # 2. Wklejanie danych do interfejsu
         for key, value in params.items():
             if key in mapping:
                 mapping[key].setText(str(value))
-                
-            # Specjalna obsługa rozwijanej listy dla liczby świec
+            elif key in chk_mapping:
+                chk_mapping[key].setChecked(bool(value))
             elif key == "candle_count":
                 for i in range(app.window.combo_candle_count.count()):
                     if str(value) in app.window.combo_candle_count.itemText(i):
                         app.window.combo_candle_count.setCurrentIndex(i)
                         break
-                        
-            # Specjalna obsługa rozwijanej listy dla interwału (Timeframe)
             elif key == "timeframe":
                 for i in range(app.window.combo_timeframe.count()):
                     if str(value) == app.window.combo_timeframe.itemText(i):
@@ -242,13 +307,13 @@ class OptimizerUIHelper:
 
         # 3. Kopiowanie do schowka systemowego
         formatted_params = "\n".join([f"{k}: {v}" for k, v in params.items()])
-        from PySide6.QtWidgets import QApplication, QMessageBox
         clipboard = QApplication.clipboard()
         clipboard.setText(formatted_params)
-        
+
+        mode_label = "Tylko Drugie Pozycje" if app.window.combo_position_mode.currentText() == "Tylko Drugie Pozycje" else "Tylko Pierwsze Pozycje"
         QMessageBox.information(
             app.window, 
             "Zastosowano!", 
-            "Parametry zostały wczytane do Głównej Zakładki\nMożesz teraz od razu kliknąć 'START BACKTESTU'."
+            f"Parametry zostały wczytane do Głównej Zakładki (Tryb: {mode_label}).\nMożesz teraz od razu kliknąć 'START BACKTESTU'."
         )
         app.tabs.setCurrentIndex(0)

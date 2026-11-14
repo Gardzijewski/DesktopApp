@@ -2,11 +2,12 @@ import optuna
 import pandas as pd
 import logging
 from fast_backtest import FastBacktester
+from fast_second_backtester import FastSecondBacktester
 from PySide6.QtCore import QThread, Signal
+from backtester import Backtester
+from second_backtester import SecondBacktester
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
-
-import optuna
 
 class OptimizerWorker(QThread):
     progress_update = Signal(int)
@@ -54,11 +55,22 @@ class OptimizerWorker(QThread):
             core_matrix_is = core_matrix[:split_idx]
             core_matrix_oos = core_matrix[split_idx:]
 
+            
+            is_second_mode = (self.base_settings.get("position_mode") == "second")
+
+            safe_opt_params = self.opt_params.copy()
+            if self.base_settings.get('timeframe', '1H') in ["1H", "4H", "1D"]:
+                safe_opt_params.pop("start_minute", None)
+
+            if not is_second_mode:
+                safe_opt_params.pop("second_trade_percent", None)
+                safe_opt_params.pop("second_trade_stake", None)
+
             # 3. TRENOWANIE SZTUCZNEJ INTELIGENCJI
             opt = StrategyOptimizer(
                 df_candles=core_matrix_is, # Przekazujemy CZYSTY NumPy
                 base_settings=self.base_settings,
-                opt_params=self.opt_params,
+                opt_params=safe_opt_params,
                 min_trades=self.min_trades,
                 n_trials=self.n_trials
             )
@@ -68,22 +80,22 @@ class OptimizerWorker(QThread):
 
             results = opt.run_optimization(progress_callback=prog_callback)
             
-            # 4. WALIDACJA NA PEŁNYM OKRESIE (100% DANYCH)
             # 4. WALIDACJA NA PEŁNYM OKRESIE (GŁÓWNY SILNIK Z UWZGLĘDNIENIEM SPREADU)
-            from backtester import Backtester
+            
+            is_second_mode = (self.base_settings.get("position_mode") == "second")
             
             for res in results:
                 test_settings = self.base_settings.copy()
                 test_settings.update(res['params'])
                 test_settings['candle_count'] = str(test_settings['candle_count'])
                 
-                tester = Backtester(self.df_candles, test_settings)
+                tester = SecondBacktester(self.df_candles, test_settings) if is_second_mode else Backtester(self.df_candles, test_settings)
                 tester.backtest()
                 
                 # --- INTELIGENTNE POBIERANIE WYNIKÓW Z GŁÓWNEGO SILNIKA ---
                 summary = tester.get_summary_table()
-                glowne_zielone = summary.get("Główne Wygrane", 0) + summary.get("Drugie Wygrane", 0)
-                glowne_czerwone = summary.get("Główne Straty", 0) + summary.get("Drugie Straty", 0)
+                glowne_zielone = summary.get("Drugie Wygrane", 0) if is_second_mode else summary.get("Główne Wygrane", 0)
+                glowne_czerwone = summary.get("Drugie Straty", 0) if is_second_mode else summary.get("Główne Straty", 0)
                 eod_zielone = summary.get("Wygrane (EOD)", 0)
                 eod_czerwone = summary.get("Straty (EOD)", 0)
                 
@@ -104,9 +116,6 @@ class OptimizerWorker(QThread):
                         total_profit += profit
                         completed_trades += 1
                         
-                        
-                            
-                        # NOWA LOGIKA: Sprawdzamy tylko spadki poniżej kapitału początkowego
                         current_balance = init_cap + running_profit
                         if current_balance < init_cap:
                             current_drop = init_cap - current_balance
@@ -118,8 +127,6 @@ class OptimizerWorker(QThread):
                 dd_pct = (max_dd / init_cap) * 100 if init_cap > 0 else 0
                 avg_profit = total_profit / completed_trades if completed_trades > 0 else 0
                 
-                
-                # Zapisujemy do słownika (tabela odczyta to automatycznie)
                 res['full_init_cap'] = init_cap
                 res['full_final_cap'] = final_capital
                 res['full_dd_pct'] = dd_pct
@@ -127,7 +134,7 @@ class OptimizerWorker(QThread):
                 res['full_win_rate'] = win_rate
                 res['full_tp_sl'] = f"{glowne_zielone}/{glowne_czerwone}|{eod_zielone}/{eod_czerwone}"
 
-                results.sort(key=lambda x: x.get('full_avg_profit', 0), reverse=True)
+            results.sort(key=lambda x: x.get('full_avg_profit', 0), reverse=True)
                 
             self.optimization_finished.emit(results)
             
@@ -142,6 +149,7 @@ class StrategyOptimizer:
         self.opt_params = opt_params
         self.min_trades = min_trades
         self.n_trials = n_trials
+        self.is_second_mode = (base_settings.get("position_mode") == "second")
 
     def objective(self, trial):
         current_settings = self.base_settings.copy()
@@ -153,7 +161,7 @@ class StrategyOptimizer:
                 val = trial.suggest_int(param_name, bounds["min"], bounds["max"], step=bounds["step"])
             current_settings[param_name] = val 
         try:
-            tester = FastBacktester(self.df_candles, current_settings)
+            tester = FastSecondBacktester(self.df_candles, current_settings) if self.is_second_mode else FastBacktester(self.df_candles, current_settings)
             tester.backtest()
             win_rate, net_profit, total_trades, max_drawdown = tester.get_results()
         except Exception:

@@ -448,51 +448,6 @@ class SecondBacktester:
 
                         self._reset_state()
 
-                # KROK C: Wewnątrz świecy (calc_on_order_fills), gdy 1. pozycja otworzyła się na tej świecy (np. 19:00):
-                if is_subbar_close_tick and opened_virtual_in_current_subbar:
-                    if has_real_intrabar and is_in_channel_now and not is_new_channel_start and not self.second_opened_this_channel and channel_height > 0:
-                        if self.transaction_status == 1 and tick > secondBuyEntry:
-                            self.limit_order_active = True
-                        elif self.transaction_status == -1 and tick < secondSellEntry:
-                            self.limit_order_active = True
-                    opened_virtual_in_current_subbar = False
-
-            # 5. ZAMKNIĘCIE GŁÓWNEJ ŚWIECY H1: UZBRAJANIE LUB ANULOWANIE ZLECEŃ (1:1 Z PINE SCRIPT)
-            if is_in_channel_now:
-                if not is_new_channel_start and not self.second_opened_this_channel and channel_height > 0:
-                    if self.transaction_status == 1 and close_price > secondBuyEntry:
-                        self.limit_order_active = True
-                    elif self.transaction_status == -1 and close_price < secondSellEntry:
-                        self.limit_order_active = True
-            else:
-                self.limit_order_active = False
-
-            # 6. ZAMKNIĘCIE EOD NA KONIEC ŚWIECY (1:1 z isPastEodToday w Pine Script)
-            if is_past_eod_today:
-                self.already_opened_this_channel = True
-                self.limit_order_active = False
-                if not self.eod_closed_this_channel:
-                    self.eod_closed_this_channel = True
-                    if self.transaction_status != 0:
-                        close_reason = "Zamknięcie pozycji - koniec dnia(biała świeca)"
-
-                        if self.transaction_status == 2:
-                            won_amount_2 = (close_price - self.actual_entry_2) * self.actual_qty_2
-                            self.net_profit += won_amount_2
-                            self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji długiej", signal=close_reason, date_obj=actual_id, price=close_price, qty=self.actual_qty_2, profit=won_amount_2, open_price=open_price, close_price=close_price, high_price=high_price, low_price=low_price)
-                            if won_amount_2 > 0: self.eod_wins += 1
-                            elif won_amount_2 < 0: self.eod_loses += 1
-                            self.white_candles += 1
-                        elif self.transaction_status == -2:
-                            won_amount_2 = (self.actual_entry_2 - close_price) * self.actual_qty_2
-                            self.net_profit += won_amount_2
-                            self._log_trade(t_id=self.second_trade_id, t_type="Zamknięcie pozycji krótkiej", signal=close_reason, date_obj=actual_id, price=close_price, qty=self.actual_qty_2, profit=won_amount_2, open_price=open_price, close_price=close_price, high_price=high_price, low_price=low_price)
-                            if won_amount_2 > 0: self.eod_wins += 1
-                            elif won_amount_2 < 0: self.eod_loses += 1
-                            self.white_candles += 1
-
-                        self._reset_state()
-
     def get_summary_table(self):
         total_wins = self.double_wins
         total_trades = total_wins + self.double_loses

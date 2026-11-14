@@ -18,6 +18,14 @@ class QueueUI(QWidget):
             lbl.setObjectName("sectionHeader")
             return lbl
 
+        # Baner pokazujący aktywny tryb kolejkowania
+        self.lbl_mode_banner = QLabel("🔵 AKTYWNY TRYB KOLEJKOWANIA: TYLKO PIERWSZE POZYCJE")
+        self.lbl_mode_banner.setStyleSheet(
+            "background-color: #1e293b; color: #60a5fa; padding: 10px 14px; "
+            "border-radius: 6px; font-weight: bold; border: 1px solid #3b82f6;"
+        )
+        main_layout.addWidget(self.lbl_mode_banner)
+
         # --- SEKCJA 1: GODZINY BAZOWE ---
         main_layout.addWidget(create_header("Wybierz ramy czasowe strategii"))
         
@@ -104,3 +112,17 @@ class QueueUI(QWidget):
         self.btn_start_queue = QPushButton("⏳ ROZPOCZNIJ NOCNE KOLEJKOWANIE")
         self.btn_start_queue.setObjectName("btnOpt") # Użyje Twojego fioletowego stylu CSS!
         main_layout.addWidget(self.btn_start_queue)
+
+    def sync_position_mode(self, is_second_mode: bool):
+        if is_second_mode:
+            self.lbl_mode_banner.setText("🟣 AKTYWNY TRYB KOLEJKOWANIA: TYLKO DRUGIE POZYCJE")
+            self.lbl_mode_banner.setStyleSheet(
+                "background-color: #2e1065; color: #e9d5ff; padding: 10px 14px; "
+                "border-radius: 6px; font-weight: bold; border: 1px solid #9333ea;"
+            )
+        else:
+            self.lbl_mode_banner.setText("🔵 AKTYWNY TRYB KOLEJKOWANIA: TYLKO PIERWSZE POZYCJE")
+            self.lbl_mode_banner.setStyleSheet(
+                "background-color: #1e293b; color: #60a5fa; padding: 10px 14px; "
+                "border-radius: 6px; font-weight: bold; border: 1px solid #3b82f6;"
+            )

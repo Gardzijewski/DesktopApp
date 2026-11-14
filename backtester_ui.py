@@ -85,7 +85,8 @@ class BacktesterUIHelper:
         avg_profit = total_profit / completed_trades if completed_trades > 0 else 0.0
         recovery_factor = total_profit / max_dd if max_dd > 0 else total_profit
         
-        tv_stats["Maksumalne obsuniecie kapitalu"] = f"{(max_dd / init_cap * 100):.2f} %"
+        dd_pct = (max_dd / init_cap * 100) if init_cap > 0 else 0.0
+        tv_stats["Maksymalne obsunięcie kapitału"] = f"{dd_pct:.2f} %"
         tv_stats["Średni Zysk na Transakcję"] = round(avg_profit, 2)
         tv_stats["Wskaźnik Odbudowy"] = round(recovery_factor, 2)
         tv_stats["Czas wykonania"] = f"{exec_time:.3f} s"
@@ -110,7 +111,7 @@ class BacktesterUIHelper:
                 item_name.setForeground(orange_color); item_val.setForeground(orange_color)
             elif name in ["Zysk Netto", "Średni Zysk na Transakcję", "Recovery Factor"]:
                 item_val.setFont(font)
-                if name != "Recovery Factor":
+                if name != "Wskaźnik Odbudowy":
                     item_val.setText(f"{val} $")
                 try:
                     if float(val) > 0:
@@ -118,7 +119,7 @@ class BacktesterUIHelper:
                     elif float(val) < 0:
                         item_name.setForeground(Qt.red); item_val.setForeground(Qt.red)
                 except: pass
-            elif name == "Maksumalne obsuniecie kapitalu" or name == "Max Drawdown (DD)":
+            elif name in ["Maksymalne obsunięcie kapitału", "Maksumalne obsuniecie kapitalu", "Max Drawdown (DD)"]:
                 item_val.setFont(font)
                 alert_color = QColor(255, 100, 100) 
                 item_name.setForeground(alert_color)

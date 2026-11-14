@@ -4,7 +4,8 @@ from datetime import datetime
 from PySide6.QtCore import QThread, Signal
 import pandas as pd
 from optimizer import StrategyOptimizer
-from backtester import Backtester # <--- DODANY IMPORT GŁÓWNEGO SILNIKA
+from backtester import Backtester
+from second_backtester import SecondBacktester
 
 class QueueWorker(QThread):
     # Sygnały do komunikacji z głównym wątkiem UI
@@ -89,11 +90,14 @@ class QueueWorker(QThread):
                         all_results = json.load(f)
                 except: pass
 
+            is_second_mode = (self.base_settings.get("position_mode") == "second")
+            mode_tag = "[2. POZ]" if is_second_mode else "[1. POZ]"
+
             for idx, combo in enumerate(combinations):
                 symbol = self.base_settings.get('symbol', 'Brak Symbolu')
                 timeframe = self.base_settings.get('timeframe', 'Brak timeframeu')
                 
-                combo_name = f"{symbol} | {timeframe} | {combo['hour']:02d}:{combo['minute']:02d} | {combo['candles']} świec"
+                combo_name = f"{mode_tag} {symbol} | {timeframe} | {combo['hour']:02d}:{combo['minute']:02d} | {combo['candles']} świec"
                 
                 self.progress_queue_update.emit(idx, total_combos, f"Przetwarzam {idx+1}/{total_combos}: {combo_name}")
 
@@ -119,36 +123,31 @@ class QueueWorker(QThread):
                 raw_results = opt.run_optimization(progress_callback=opt_callback)
                 
                 # ========================================================
-                # DODANY BRAKUJĄCY KLOCEK: WALIDACJA NA GŁÓWNYM SILNIKU
+                # WALIDACJA NA GŁÓWNYM SILNIKU (1. LUB 2. POZYCJE)
                 # ========================================================
                 valid_results = []
                 for res in raw_results:
-                    # Bierzemy podstawowe ustawienia
                     kompletne_parametry = current_base.copy()
                     kompletne_parametry.update(res['params'])
                     
-                    # Wymuszamy format tekstowy dla godzin i świec
                     kompletne_parametry['start_hour'] = str(combo['hour'])
                     kompletne_parametry['start_minute'] = str(combo['minute'])
                     kompletne_parametry['candle_count'] = str(combo['candles'])
-                    
-                    # === GWARANCJA ZAPISU TICKERA I INTERWAŁU ===
                     kompletne_parametry['symbol'] = str(current_base.get('symbol', ''))
                     kompletne_parametry['timeframe'] = str(current_base.get('timeframe', ''))
                     
-                    # Nadpisujemy wynik pełnym pakietem danych
                     res['params'] = kompletne_parametry
                     
                     test_settings = current_base.copy()
                     test_settings.update(res['params'])
                     test_settings['candle_count'] = str(test_settings['candle_count'])
 
-                    tester = Backtester(self.df_candles, test_settings)
+                    tester = SecondBacktester(self.df_candles, test_settings) if is_second_mode else Backtester(self.df_candles, test_settings)
                     tester.backtest()
                     
                     summary = tester.get_summary_table()
-                    glowne_zielone = summary.get("Główne Wygrane", 0) + summary.get("Drugie Wygrane", 0)
-                    glowne_czerwone = summary.get("Główne Straty", 0) + summary.get("Drugie Straty", 0)
+                    glowne_zielone = summary.get("Drugie Wygrane", 0) if is_second_mode else summary.get("Główne Wygrane", 0)
+                    glowne_czerwone = summary.get("Drugie Straty", 0) if is_second_mode else summary.get("Główne Straty", 0)
                     eod_zielone = summary.get("Wygrane (EOD)", 0)
                     eod_czerwone = summary.get("Straty (EOD)", 0)
                     

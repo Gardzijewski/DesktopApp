@@ -196,12 +196,18 @@ class SettingsUIHelper:
             is_second_mode = (mode_text == "Tylko Drugie Pozycje")
             second_pos_widget.setVisible(is_second_mode)
             if is_second_mode:
-                app_instance.lbl_first_trade_percent.setText("Wyzwalacz 1-szej pozycji (flaga %):")
+                app_instance.lbl_first_trade_percent.setText("Wyzwalacz 1-szej poz. (flaga %):")
             else:
                 app_instance.lbl_first_trade_percent.setText("Dystans pierwszej transakcji (%):")
 
             if hasattr(app_instance, 'switch_results_view'):
                 app_instance.switch_results_view(is_second_mode)
+
+            from optimizer_ui import OptimizerUIHelper
+            OptimizerUIHelper.sync_position_mode(app_instance, is_second_mode)
+
+            if hasattr(app_instance, 'queue_panel') and hasattr(app_instance.queue_panel, 'sync_position_mode'):
+                app_instance.queue_panel.sync_position_mode(is_second_mode)
 
         app_instance.window.combo_position_mode.currentTextChanged.connect(toggle_position_mode)
         

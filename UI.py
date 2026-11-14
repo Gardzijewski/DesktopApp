@@ -68,6 +68,10 @@ class BacktesterApp:
         ComparerUIHelper.setup_ui(self.main_right_panel, self)
         OptimizerUIHelper.setup_ui(self.main_opt_panel, self)
 
+        init_is_second = (self.window.combo_position_mode.currentText() == "Tylko Drugie Pozycje")
+        OptimizerUIHelper.sync_position_mode(self, init_is_second)
+        self.queue_panel.sync_position_mode(init_is_second)
+
         self.window.btn_start.clicked.connect(self.run_backtest)
         self.queue_panel.btn_start_queue.clicked.connect(self.start_queue_process)
 
@@ -78,6 +82,7 @@ class BacktesterApp:
         # Inicjalizacja tablic buforujących listy rynków
         self.capital_symbols_cache = []
         self.ctrader_symbols_cache = []
+        self.window.closeEvent = self._on_close_event
 
     def switch_results_view(self, is_second_mode: bool):
         """Przełącza widok w zakładce Wyniki Bota pomiędzy pierwszymi a drugimi pozycjami."""
@@ -597,3 +602,20 @@ class BacktesterApp:
             with open(config_file, 'w', encoding='utf-8') as f:
                 json.dump(data, f, indent=4)
         except: pass
+
+    def _on_close_event(self, event):
+        for attr in ('bt_worker', 'opt_thread', 'q_worker', 'auth_thread'):
+            worker = getattr(self, attr, None)
+            if worker is not None and worker.isRunning():
+                reply = QMessageBox.question(
+                    self.window,
+                    "Trwa operacja w tle",
+                    "Backtest lub optymalizacja nadal pracuje. Czy na pewno zamknąć program?",
+                    QMessageBox.Yes | QMessageBox.No
+                )
+                if reply == QMessageBox.No:
+                    event.ignore()
+                    return
+                worker.terminate()
+                worker.wait(1000)
+        event.accept()

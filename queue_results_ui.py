@@ -104,10 +104,14 @@ class QueueResultsUI(QWidget):
                     self.tree.addTopLevelItem(root_saved)
                     
                     for combo_name, top_strategies in saved_results.items():
-                        combo_item = QTreeWidgetItem([f"⏱️ {combo_name}"])
+                        is_sec = "[2. POZ]" in combo_name
+                        prefix = "🟣" if is_sec else "🔵"
+                        combo_item = QTreeWidgetItem([f"{prefix} {combo_name}"])
                         combo_font = combo_item.font(0)
                         combo_font.setBold(True)
                         combo_item.setFont(0, combo_font)
+                        if is_sec:
+                            combo_item.setForeground(0, QColor("#d8b4fe"))
                         root_saved.addChild(combo_item)
                         
                         table_container = QTreeWidgetItem()
@@ -142,10 +146,14 @@ class QueueResultsUI(QWidget):
                     self.tree.addTopLevelItem(root_queue)
                     
                     for combo_name, top_strategies in queue_results.items():
-                        combo_item = QTreeWidgetItem([f"⏱️ {combo_name}"])
+                        is_sec = "[2. POZ]" in combo_name
+                        prefix = "🟣" if is_sec else "🔵"
+                        combo_item = QTreeWidgetItem([f"{prefix} {combo_name}"])
                         combo_font = combo_item.font(0)
                         combo_font.setBold(True)
                         combo_item.setFont(0, combo_font)
+                        if is_sec:
+                            combo_item.setForeground(0, QColor("#d8b4fe"))
                         root_queue.addChild(combo_item)
                         
                         table_container = QTreeWidgetItem()
@@ -177,10 +185,12 @@ class QueueResultsUI(QWidget):
         table = QTableWidget()
         table.setColumnCount(8) 
         
+        is_second_combo = "[2. POZ]" in combo_name
+        tpsl_header = "DRUGIE I EOD (TP/SL)" if is_second_combo else "GŁÓWNE I EOD (TP/SL)"
         last_col_header = "Usuń" if is_saved else "Zapisz"
         table.setHorizontalHeaderLabels([
             "KAPITAŁ POCZĄTKOWY", "MAX OBSUNIĘCIE", "ŚREDNI ZYSK", 
-            "WIN RATE", "GŁÓWNE I EOD (TP/SL)", "KAPITAŁ KOŃCOWY", "KOPIUJ", last_col_header
+            "WIN RATE", tpsl_header, "KAPITAŁ KOŃCOWY", "KOPIUJ", last_col_header
         ])
         
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -253,7 +263,9 @@ class QueueResultsUI(QWidget):
             btn_copy = QPushButton("Kopiuj")
             btn_copy.setObjectName("btnCopy")
             btn_copy.setCursor(Qt.PointingHandCursor)
-            btn_copy.clicked.connect(lambda checked=False, p=res['params']: OptimizerUIHelper.apply_optimized_settings(self.app, p))
+            btn_copy.clicked.connect(
+                lambda checked=False, p=res['params'], c=combo_name: OptimizerUIHelper.apply_optimized_settings(self.app, p, c)
+            )
 
             if is_saved:
                 btn_action = QPushButton("🗑️ Usuń")
